@@ -69,19 +69,19 @@ async def test_multipart_pdf(client, r):
     resp = await client.post("/jobs", data={"note": "x"}, files={"file": ("a.pdf", data, "application/pdf")})
     assert resp.status_code == 202
     jid = resp.json()["job_id"]
-    assert (await r.hgetall(keys.job(jid)))["total"] == "5"
+    assert (await r.hgetall(keys.job(jid)))["total_pages"] == "5"
     assert (client.tmp / f"{jid}.bin").read_bytes() == data
 
 
 async def test_tiff_three_frames(client, r):
     resp = await client.post("/jobs", content=img_bytes("TIFF", 3))
     assert resp.status_code == 202
-    assert (await r.hgetall(keys.job(resp.json()["job_id"])))["total"] == "3"
+    assert (await r.hgetall(keys.job(resp.json()["job_id"])))["total_pages"] == "3"
 
 
 async def test_png_single_page(client, r):
     resp = await client.post("/jobs", content=img_bytes("PNG"))
-    assert (await r.hgetall(keys.job(resp.json()["job_id"])))["total"] == "1"
+    assert (await r.hgetall(keys.job(resp.json()["job_id"])))["total_pages"] == "1"
 
 
 async def test_over_100_pages_422(client, r):
@@ -133,10 +133,19 @@ async def test_admission_full_429(client, r):
     assert read == 0 and int(await r.get(keys.RESERVED_PAGES)) == 4950
 
 
-async def test_over_200mb_413(client, r):
-    def rss():
-        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1 if sys.platform == "darwin" else 1024)
+def rss():
+    """Current (not peak) RSS in bytes."""
+    try:
+        for ln in open("/proc/self/status"):
+            if ln.startswith("VmRSS:"):
+                return int(ln.split()[1]) * 1024
+    except OSError:
+        pass
+    m = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # darwin: bytes (peak)
+    return m if sys.platform == "darwin" else m * 1024
 
+
+async def test_over_200mb_413(client, r):
     chunk = b"\0" * (1 << 20)
 
     async def body():
@@ -149,3 +158,108 @@ async def test_over_200mb_413(client, r):
     assert resp.status_code == 413
     assert rss() - before < 20 * 1024 * 1024
     assert await reserved(r) == 0 and not list(client.tmp.iterdir())
+
+
+def mp(parts, boundary="BB"):
+    return b"".join(b"--" + boundary.encode() + b"\r\n" + h + b"\r\n\r\n" + d + b"\r\n" for h, d in parts) \
+        + b"--" + boundary.encode() + b"--\r\n"
+
+
+MPH = {"content-type": "multipart/form-data; boundary=BB"}
+FILEH = b'Content-Disposition: form-data; name="file"; filename="a.bin"'
+
+
+async def test_multipart_total_bytes_capped_413(client, r):
+    chunk = b"x" * (1 << 20)
+
+    async def body():  # a non-file part that never ends: framing/other parts count against the cap too
+        yield b'--BB\r\nContent-Disposition: form-data; name="junk"\r\n\r\n'
+        for _ in range(201):
+            yield chunk
+
+    resp = await client.post("/jobs", content=body(), headers=MPH)
+    assert resp.status_code == 413
+    assert await reserved(r) == 0 and not list(client.tmp.iterdir())
+
+
+async def test_multipart_big_file_413(client, r):
+    chunk = b"\0" * (1 << 20)
+
+    async def body():
+        yield b"--BB\r\n" + FILEH + b"\r\n\r\n%PDF-1.4\n"
+        for _ in range(201):
+            yield chunk
+
+    assert (await client.post("/jobs", content=body(), headers=MPH)).status_code == 413
+    assert await reserved(r) == 0 and not list(client.tmp.iterdir())
+
+
+async def test_multipart_415_and_corrupt_422_and_header_400(client, r):
+    assert (await client.post("/jobs", content=mp([(FILEH, b"GIF89a" + b"0" * 50)]), headers=MPH)).status_code == 415
+    assert (await client.post("/jobs", content=mp([(FILEH, good[:60])]), headers=MPH)).status_code == 422
+    big = FILEH + b"\r\nX-Big: " + b"a" * 10000
+    assert (await client.post("/jobs", content=mp([(big, good)]), headers=MPH)).status_code == 400
+    many = FILEH + b"".join(b"\r\nX-%d: 1" % i for i in range(20))
+    assert (await client.post("/jobs", content=mp([(many, good)]), headers=MPH)).status_code == 400
+    nob = {"content-type": "multipart/form-data"}
+    assert (await client.post("/jobs", content=b"zzz", headers=nob)).status_code == 400
+    assert await reserved(r) == 0 and not list(client.tmp.iterdir())
+
+
+async def test_tiff_frame_bomb_422_and_count_stops_early(client, r):
+    assert (await client.post("/jobs", content=img_bytes("TIFF", 120))).status_code == 422
+
+    class Im:
+        seeks = 0
+
+        def seek(self, n):
+            Im.seeks += 1
+
+    assert ingest.tiff_frames(Im(), 100) == 101 and Im.seeks == 100
+
+
+async def test_large_file_counts_off_loop(client, r, monkeypatch):
+    monkeypatch.setattr(ingest, "INLINE_COUNT_BYTES", 10)
+    resp = await client.post("/jobs", content=pdf_bytes(3))
+    assert resp.status_code == 202
+
+
+async def test_winner_commit_fails_then_retry_works(client, r, monkeypatch):
+    from redis.asyncio.client import Pipeline
+    orig, calls = Pipeline.execute, []
+
+    async def boom(self, *a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ConnectionError("boom")
+        return await orig(self, *a, **k)
+
+    monkeypatch.setattr(Pipeline, "execute", boom)
+    with pytest.raises(ConnectionError):
+        await client.post("/jobs", content=pdf_bytes(2), headers={"idempotency-key": "kf"})
+    assert await r.get(keys.idem("kf")) is None and await reserved(r) == 0 and not list(client.tmp.iterdir())
+    resp = await client.post("/jobs", content=pdf_bytes(2), headers={"idempotency-key": "kf"})
+    assert resp.status_code == 202 and await r.get(keys.idem("kf")) == resp.json()["job_id"]
+
+
+async def test_loser_arrives_mid_commit(client, r, monkeypatch):
+    from redis.asyncio.client import Pipeline
+    orig, calls = Pipeline.execute, []
+
+    async def slow_first(self, *a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            await asyncio.sleep(0.4)  # first request is paused right before EXEC
+        return await orig(self, *a, **k)
+
+    monkeypatch.setattr(Pipeline, "execute", slow_first)
+    h = {"idempotency-key": "km"}
+    t1 = asyncio.create_task(client.post("/jobs", content=pdf_bytes(3), headers=h))
+    await asyncio.sleep(0.15)
+    r2 = await client.post("/jobs", content=pdf_bytes(3), headers=h)
+    r1 = await t1
+    assert r1.status_code == r2.status_code == 202 and r1.json() == r2.json() and r1.json()["job_id"]
+    jid = r1.json()["job_id"]
+    assert [k async for k in r.scan_iter("job:*")] == [keys.job(jid)]
+    assert await r.xlen(keys.Q_LAYOUT_HI) == 1
+    assert [p.name for p in client.tmp.iterdir()] == [f"{jid}.bin"] and await reserved(r) == 3
