@@ -1,0 +1,70 @@
+x-app: &app
+  build: .
+  environment: &env
+    REDIS_URL: redis://redis:6379/0
+    MOCK_URL: http://mock:8001
+    DATA_DIR: /data
+
+services:
+  redis:
+    image: redis:8.4-alpine
+    command: redis-server --appendonly yes --appendfsync everysec --maxmemory 128mb --maxmemory-policy noeviction
+    restart: on-failure
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+
+  mock:
+    <<: *app
+    command: uvicorn app.mock.main:app --host 0.0.0.0 --port 8001 --loop uvloop --no-access-log
+    ports: ["8001:8001"]
+    restart: on-failure
+    depends_on:
+      redis: {condition: service_healthy}
+
+  api:
+    <<: *app
+    command: uvicorn app.api.main:app --host 0.0.0.0 --port 8000 --workers 2 --loop uvloop --no-access-log
+    ports: ["8000:8000"]
+    restart: on-failure
+    volumes: [data:/data]
+    depends_on:
+      redis: {condition: service_healthy}
+
+  worker-1: &worker
+    <<: *app
+    command: python -m app.worker.main
+    restart: on-failure
+    environment:
+      <<: *env
+      WORKER: worker-1
+    volumes: [data:/data]
+    depends_on:
+      redis: {condition: service_healthy}
+      mock: {condition: service_started}
+
+  worker-2:
+    <<: *worker
+    environment:
+      <<: *env
+      WORKER: worker-2
+
+  tests:
+    <<: *app
+    profiles: ["tools"]
+    command: pytest tests -v
+    volumes: [".:/srv"]
+    depends_on:
+      redis: {condition: service_healthy}
+
+  bench:
+    <<: *app
+    profiles: ["tools"]
+    command: python -m bench.run
+    volumes: [".:/srv", "data:/data"]
+    depends_on: [api]
+
+volumes:
+  data:
