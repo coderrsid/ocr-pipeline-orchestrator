@@ -5,7 +5,7 @@ from app.core.redisx import connect
 from app.core.scripts import Scripts
 from app.core.settings import settings
 from app.worker.limiter import GradientLimiter
-from app.worker.loops import ConsumerLoop
+from app.worker.loops import ConsumerLoop, mover
 
 
 async def build(redis_url: str = settings.redis_url):
@@ -23,7 +23,7 @@ async def main():
     log.bind(worker=settings.worker)
     loops, _ = await build()
     log.get().info("worker_ready")
-    await asyncio.gather(*(l.run() for l in loops))
+    await asyncio.gather(mover(loops[0].scripts), *(l.run() for l in loops))
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ class GradientLimiter:
         self._smooth: float | None = None
         self._samples: deque[tuple[float, float]] = deque()  # (t, rtt) within window_s
         self._cond = asyncio.Condition()
+        self._wakers: set[asyncio.Task] = set()
 
     @property
     def limit(self) -> int:
@@ -43,10 +44,14 @@ class GradientLimiter:
             noload = min(r for _, r in self._samples)
             g = max(0.5, min(1.0, self.tolerance * noload / self._smooth))
             self._limit = max(self.min, min(self.max, self._limit * g + math.sqrt(self._limit)))
+        if self._inflight >= self.limit:
+            return  # no waiter could proceed yet: don't wake anyone
         try:
-            asyncio.get_running_loop().create_task(self._wake())
+            t = asyncio.get_running_loop().create_task(self._wake())
         except RuntimeError:  # no loop (sync unit tests): nobody can be waiting
-            pass
+            return
+        self._wakers.add(t)  # keep a reference so the wake task can't be garbage-collected mid-flight
+        t.add_done_callback(self._wakers.discard)
 
     async def _wake(self):
         async with self._cond:

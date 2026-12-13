@@ -104,3 +104,23 @@ def test_layout_and_vlm_share_truth():
     walk(truth_for("j:1"))
     assert set(lay) <= ids
     assert truth_for("j:1:layout") == truth_for("j:1:vlm") == truth_for("j:1")
+
+
+async def test_chaos_validates_params(c):
+    for p in ({"ep": "nope", "mode": "down"}, {"ep": "vlm", "mode": "nope"}, {"ep": "layout", "mode": "vlm_down"}):
+        r = await c.post("/chaos", params={**p, "seconds": 1})
+        assert r.status_code == 422, p
+    assert not m.chaos
+
+
+async def test_chaos_down_and_bad_body(c):
+    await c.post("/chaos", params={"ep": "vlm", "mode": "vlm_down", "seconds": 5})
+    assert (await c.post("/v1/predict/vlm", headers=H("d:1:vlm"))).status_code == 500
+    assert (await c.post("/v1/predict/layout", headers=H("d:1:layout"))).status_code == 200  # other ep unaffected
+    await c.post("/chaos", params={"ep": "layout", "mode": "down", "seconds": 5})
+    assert (await c.post("/v1/predict/layout", headers=H("d:2:layout"))).status_code == 500
+    await c.post("/chaos", params={"ep": "vlm", "mode": "bad_body", "seconds": 5})
+    r = await c.post("/v1/predict/vlm", headers=H("d:3:vlm"))
+    assert r.status_code == 200 and r.content == b'{"oops"'
+    await c.post("/chaos", params={"ep": "vlm", "mode": "bad_body", "seconds": 0})  # expired: normal again
+    assert (await c.post("/v1/predict/vlm", headers=H("d:4:vlm"))).content != b'{"oops"'

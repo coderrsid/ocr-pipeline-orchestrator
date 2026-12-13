@@ -14,10 +14,32 @@ from app.core.scripts import Scripts
 from app.core.settings import settings
 from app.worker import pages
 from app.worker.limiter import GradientLimiter
-from app.worker.client import Failed, ModelClient, Ok, RateLimited
+from app.worker.breaker import Breaker
+from app.worker.client import Failed, ModelClient, Ok, Outcome, RateLimited
 
 BLOCK_MS = 2000  # < socket timeout, so a blocked read never looks dead (§12.3)
-MAX_429_WAIT_S = 2.0
+TIMEOUT = Failed("timeout")
+
+
+class BreakerOpen:
+    pass
+
+
+BREAKER_OPEN = BreakerOpen()
+
+
+async def mover(scripts: Scripts):
+    """One per worker process: due q:delay entries back onto their streams (§11). Atomic, so movers in
+    several workers never double-move."""
+    while True:
+        try:
+            while await scripts.move_due() == 100:  # a full batch: more may be due
+                pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # a Redis blip must not stop retries for the whole worker
+            log.get().exception("mover_error")
+        await asyncio.sleep(settings.mover_interval_s)
 
 
 class ConsumerLoop:
@@ -28,6 +50,7 @@ class ConsumerLoop:
         self.client = client or ModelClient(settings.mock_url, limiter.max)
         self.consumer = f"{settings.worker}-{name}"
         self.inflight: set[asyncio.Task] = set()
+        self.breaker = Breaker(settings.breaker_window, settings.breaker_fail_ratio, settings.breaker_open_s)
 
     async def run(self):
         rr = await connect(self.redis_url, pool_size=1)  # dedicated socket: a blocked read holds it for 2 s
@@ -75,7 +98,7 @@ class ConsumerLoop:
                 if isinstance(out, Ok):
                     seq = await self.scripts.commit(msg, stream, mid, out.result)
                 else:
-                    seq = await self.give_up(msg, stream, mid, out.reason)
+                    seq = await self.retry(msg, stream, mid, out)
             if seq >= 0:
                 await self.cleanup_if_done(msg.job, path)
         except asyncio.CancelledError:
@@ -87,36 +110,68 @@ class ConsumerLoop:
         while wait_ms := await self.scripts.take(self.ep, priority=self.priority):
             await asyncio.sleep(wait_ms / 1000 + random.random() * 0.01)  # jitter: no thundering herd
 
-    async def call(self, msg: PageMsg, body: bytes):
-        attempt = msg.attempt
-        while True:
-            await self.take()
-            await self.limiter.acquire()
-            t0 = time.monotonic()
-            out = None
-            try:
-                out = await self.client.call(self.ep, replace(msg, attempt=attempt), body)
-            finally:  # RTT = model call only; 429s, fast errors and cancels free the slot without a sample
-                if isinstance(out, Ok) or (isinstance(out, Failed) and out.reason == "timeout"):
-                    self.limiter.release(time.monotonic() - t0, isinstance(out, Failed))
-                else:
-                    self.limiter.release(None)
-            if isinstance(out, Ok):
-                await self.scripts.on_ok(self.ep)
-                return out
-            if isinstance(out, RateLimited):  # §10.2: keep the slot, no retry budget spent
+    async def call(self, msg: PageMsg, body: bytes) -> Outcome | BreakerOpen:
+        """One attempt. A 429 keeps the slot and waits min(Retry-After, 2 s) without spending the attempt
+        (§10.2); after max_429_streak of them in a row the RateLimited goes back to be parked in q:delay."""
+        if not self.breaker.allow():
+            return BREAKER_OPEN
+        await self.limiter.acquire()  # slot before token: a shrunk limit never leaves taken tokens unused
+        out = rtt = None
+        try:
+            for n in range(1, settings.max_429_streak + 1):
+                await self.take()
+                t0 = time.monotonic()
+                out = await self.client.call(self.ep, msg, body)
+                if not isinstance(out, RateLimited):
+                    rtt = time.monotonic() - t0
+                    break
                 await self.scripts.on_429(self.ep)
-                await asyncio.sleep(min(out.retry_after_s, MAX_429_WAIT_S))
-                continue
-            # TASK 9 REPLACES: in-process retry; real policy moves the page to q:delay + breaker + deadlines
-            attempt += 1
+                if n < settings.max_429_streak:  # the last one is parked instead of waited on
+                    await asyncio.sleep(min(out.retry_after_s, settings.max_429_wait_s))
+        finally:  # RTT = model call only; 429s, fast errors and cancels free the slot without a sample
+            if isinstance(out, Ok) or out == TIMEOUT:
+                self.limiter.release(rtt, out == TIMEOUT)
+            else:
+                self.limiter.release(None)
+        if isinstance(out, Ok):
+            self.breaker.record(True)
+            await self.scripts.on_ok(self.ep)
+        elif isinstance(out, Failed):
+            self.breaker.record(False)
+        return out
+
+    async def retry(self, msg: PageMsg, stream: str, mid: str, out: RateLimited | Failed | BreakerOpen) -> int:
+        """Every wait goes through q:delay (§11). Returns the commit seq when the page gives up, else -1."""
+        cfg = settings
+        if isinstance(out, RateLimited):
+            sec, us = await self.r.time()
+            await self.scripts.delay(msg, stream, mid, sec * 1000 + us // 1000 + int(cfg.defer_s * 1000))
+            return -1
+        async with self.r.pipeline(transaction=False) as p:
+            p.time()
+            p.hmget(keys.page(msg.job, msg.page), f"attempts_{msg.stage}", f"first_attempt_ms_{msg.stage}")
+            (sec, us), (stored, first) = await p.execute()
+        now = sec * 1000 + us // 1000
+        if out is BREAKER_OPEN:
+            attempt, wait_s = msg.attempt, cfg.defer_s  # deferral spends no attempt
+            if msg.stage == "vlm":
+                msg = replace(msg, first_deferred_ms=msg.first_deferred_ms or now)
+                if now - msg.first_deferred_ms >= cfg.breaker_deadline_s * 1000:
+                    log.get().warning("breaker_deadline_fallback")
+                    return await self.give_up(msg, stream, mid, "breaker_deadline")
+        else:
+            attempt = max(msg.attempt, int(stored or 0)) + 1
+            wait_s = random.uniform(0, min(cfg.retry_backoff_cap_s, cfg.retry_backoff_base_s * 2 ** attempt))
             log.get().warning("model_call_failed", reason=out.reason, attempt=attempt)
-            if attempt >= settings.max_attempts:
-                return out
-            await asyncio.sleep(random.uniform(0, min(2.0, 0.2 * 2 ** attempt)))
+            if msg.stage == "vlm" and attempt >= cfg.max_attempts:
+                return await self.give_up(msg, stream, mid, out.reason)
+        if msg.stage == "layout" and now - int(first or now) >= cfg.layout_deadline_s * 1000:
+            return await self.give_up(msg, stream, mid, "layout_deadline")
+        await self.scripts.delay(replace(msg, attempt=attempt), stream, mid, now + int(wait_s * 1000))
+        return -1
 
     async def give_up(self, msg: PageMsg, stream: str, mid: str, reason: str) -> int:
-        # layout → FAILED, VLM → low-confidence fallback on the stored layout (§11). TASK 9 wraps the retries.
+        # layout → FAILED, VLM → low-confidence fallback on the stored layout result (§11)
         if msg.stage == "vlm":
             return await self.scripts.commit(msg, stream, mid, {}, fallback=True)
         return await self.scripts.commit(msg, stream, mid, {"reason": reason}, failed=True)

@@ -2,7 +2,8 @@
 Single process only: buckets and cache are in-process."""
 import asyncio, os, random, time
 from collections import OrderedDict, Counter
-from fastapi import FastAPI, Request, Response
+from typing import Literal
+from fastapi import FastAPI, HTTPException, Request, Response
 from app.mock.content import layout_for, vlm_for, truth_for
 
 app = FastAPI()
@@ -42,11 +43,26 @@ async def compute(ep, key, attempt):
     return c["out"](key)
 
 
+class Reset(Response):
+    """Headers promise 100 bytes, a few are sent, then the app dies: the server drops the connection."""
+    async def __call__(self, scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"100")]})
+        await send({"type": "http.response.body", "body": b'{"par', "more_body": True})
+        raise ConnectionResetError("chaos reset")
+
+
 async def handle(ep, req: Request):
     key = req.headers.get("idempotency-key", ""); attempt = req.headers.get("x-attempt", "0")
     calls[key] += 1
     m = chaos.get(ep)
-    if (m and m[0] == "429_storm" and time.monotonic() < m[1]) or not take(ep):
+    mode = m[0] if m and time.monotonic() < m[1] else None
+    if mode in ("down", "vlm_down"):
+        return Response(status_code=500)
+    if mode == "bad_body":
+        return Response(b'{"oops"', media_type="application/json")
+    if mode == "reset":
+        return Reset()
+    if mode == "429_storm" or not take(ep):
         served429[ep] += 1
         return Response(status_code=429, headers={"Retry-After": "1"})
     ck = f"{ep}|{key}"
@@ -81,7 +97,12 @@ async def vlm(req: Request):
 
 
 @app.post("/chaos")
-async def set_chaos(ep: str, mode: str, seconds: float, factor: float = 3.0):
+async def set_chaos(ep: Literal["layout", "vlm"],
+                    mode: Literal["429_storm", "latency_spike", "down", "vlm_down", "bad_body", "reset"],
+                    seconds: float, factor: float = 3.0):
+    """down = every call 500s (vlm_down: the same, VLM only); bad_body = 200 + invalid JSON; reset = drop mid-body."""
+    if mode == "vlm_down" and ep != "vlm":
+        raise HTTPException(422, "vlm_down applies to ep=vlm only")
     chaos[ep] = (mode, time.monotonic() + seconds, factor)
     return {"ok": True}
 

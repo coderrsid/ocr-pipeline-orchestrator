@@ -68,3 +68,16 @@ async def test_never_exceeds_limit_under_concurrency():
     await asyncio.gather(*(task(i) for i in range(100)))
     assert len(seen) == 100 and lim.inflight == 0
     assert all(n <= int(l) for n, l in seen)
+
+
+async def test_release_wakes_only_when_a_slot_opened():
+    lim, c = mk()  # limit 16
+    lim._inflight = 20  # shrunk below inflight
+    lim.release(None)
+    assert lim.inflight == 19 and not lim._wakers  # nobody could proceed: no wake task
+    lim._inflight = 16
+    lim.release(None)
+    assert len(lim._wakers) == 1  # referenced until done
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert not lim._wakers

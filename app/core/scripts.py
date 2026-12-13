@@ -57,3 +57,12 @@ class Scripts:
                   stream, keys.Q_VLM, keys.RESERVED_PAGES, keys.RESERVED_BYTES],
             args=[msg.stage, msg_id, json.dumps(result, separators=(",", ":"), allow_nan=False), nxt, msg.page, msg.total,
                   mode, self.cfg.retention_s, msg.job, msg.trace]))
+
+    async def delay(self, msg: PageMsg, stream: str, msg_id: str, due_ms: int) -> None:
+        """Atomic park (lua/delay.lua): XACKDEL + ZADD q:delay at `due_ms` (Redis TIME ms) + persist attempt."""
+        member = json.dumps({"stream": stream, "msg": msg.dumps()}, separators=(",", ":"))
+        await self.s["delay"](keys=[stream, keys.Q_DELAY, keys.page(msg.job, msg.page)],
+                              args=[msg_id, member, due_ms, msg.stage, msg.attempt])
+
+    async def move_due(self, limit: int = 100) -> int:
+        return int(await self.s["move_due"](keys=[keys.Q_DELAY], args=[limit]))

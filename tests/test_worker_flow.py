@@ -22,7 +22,7 @@ from app.core import keys
 from app.core.messages import PageMsg
 from app.core.scripts import Scripts
 from app.core.settings import settings
-from app.worker import client as wc, main as wmain, pages
+from app.worker import client as wc, loops as loop_mod, main as wmain, pages
 from test_commit import deliver, make_job
 from test_ingest import big_png, img_bytes, pdf_bytes
 
@@ -37,7 +37,7 @@ async def stack(r, tmp_path, monkeypatch, counter):
     app.state.r, app.state.scripts, app.state.counter = r, Scripts(r), counter
     await setup_groups(r)
     loops, wr = await wmain.build(DB1)
-    tasks = [asyncio.create_task(l.run()) for l in loops]
+    tasks = [asyncio.create_task(l.run()) for l in loops] + [asyncio.create_task(loop_mod.mover(loops[0].scripts))]
     sock = socket.socket(); sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]; sock.close()
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))
     tasks.append(asyncio.create_task(srv.serve()))
