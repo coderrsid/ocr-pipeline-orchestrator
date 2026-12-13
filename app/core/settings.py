@@ -34,6 +34,7 @@ class Settings:
     # recovery
     janitor_idle_s: float = 30.0
     dead_letter_reclaims: int = 5
+    retention_s: int = 3600  # job/page/seq/ev keys expire this long after job.completed (§12.3)
     # admission / limits
     max_active_pages: int = 5000
     max_spool_bytes: int = 10 * 1024**3

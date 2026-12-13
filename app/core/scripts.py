@@ -1,7 +1,10 @@
 """The only Python that knows Lua: every app/core/lua/*.lua is registered once per process."""
+import json
+from dataclasses import replace
 from pathlib import Path
 
 from app.core import keys
+from app.core.messages import PageMsg
 from app.core.settings import settings as default_settings
 
 _LUA = Path(__file__).parent / "lua"
@@ -41,3 +44,16 @@ class Scripts:
     async def release(self, pages: int, nbytes: int) -> None:
         if pages or nbytes:
             await self._admit("release", pages, nbytes)
+
+    async def commit(self, msg: PageMsg, stream: str, msg_id: str, result: dict, *,
+                     fallback: bool = False, failed: bool = False) -> int:
+        """Atomic stage commit (lua/commit.lua). Returns the page event's seq, or -1 if stale (still acked)."""
+        if fallback and msg.stage != "vlm":
+            raise ValueError("fallback only finalises a VLM stage")
+        nxt = replace(msg, stage="vlm", attempt=0, first_deferred_ms=None).dumps() if msg.stage == "layout" else ""
+        mode = "failed" if failed else "fallback" if fallback else "ok"
+        return int(await self.s["commit"](
+            keys=[keys.page(msg.job, msg.page), keys.job(msg.job), keys.seq(msg.job), keys.ev(msg.job),
+                  stream, keys.Q_VLM, keys.RESERVED_PAGES, keys.RESERVED_BYTES],
+            args=[msg.stage, msg_id, json.dumps(result, separators=(",", ":")), nxt, msg.page, msg.total,
+                  mode, self.cfg.retention_s, msg.job, msg.trace]))
