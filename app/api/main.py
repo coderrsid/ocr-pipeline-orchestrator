@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 from redis.exceptions import ResponseError
 
+from app.api import result, sse
 from app.api.ingest import ingest
 from app.api.pagecount import PageCounter
 from app.core import keys, redisx
@@ -23,6 +24,7 @@ async def setup_groups(r):
 @asynccontextmanager
 async def lifespan(app):
     app.state.r = await redisx.connect(settings.redis_url, pool_size=128, warm=64)
+    sse.blocking = await redisx.connect(settings.redis_url, pool_size=256)  # one socket per live stream
     app.state.scripts = Scripts(app.state.r)
     await setup_groups(app.state.r)
     app.state.counter = PageCounter()
@@ -30,9 +32,12 @@ async def lifespan(app):
     yield
     await app.state.counter.stop()
     await app.state.r.aclose()
+    await sse.blocking.aclose()
 
 
 app = FastAPI(lifespan=lifespan)
+app.include_router(sse.router)
+app.include_router(result.router)
 
 
 @app.get("/healthz")
@@ -43,4 +48,6 @@ async def healthz():
 @app.post("/jobs", status_code=202)
 async def create_job(request: Request):
     job = await ingest(request)
+    if "text/event-stream" in request.headers.get("accept", ""):
+        return sse.sse_response(sse.event_stream(job.id, 0, job.accepted_event))
     return {"job_id": job.id}
