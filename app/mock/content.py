@@ -4,7 +4,15 @@ import hashlib, random
 WORDS = "account balance invoice total amount payment due date party agreement clause term notice service tax item quantity price".split()
 
 
+def page_key(key):
+    for st in (":layout", ":vlm"):
+        if key.endswith(st):
+            return key[: -len(st)]
+    return key
+
+
 def _rng(key):
+    key = page_key(key)  # layout and vlm of one page derive from the same truth tree
     return random.Random(int(hashlib.sha1(key.encode()).hexdigest()[:16], 16))
 
 

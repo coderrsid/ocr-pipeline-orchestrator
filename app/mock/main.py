@@ -12,7 +12,7 @@ CFG = {"layout": dict(rate=100, cap=100, lat=(0.005, 0.005) if FAST else (0.05, 
 CACHE_MAX = 20000
 buckets = {k: [v["cap"], time.monotonic()] for k, v in CFG.items()}
 cache: "OrderedDict[str, asyncio.Future]" = OrderedDict()  # success-only once settled; in-flight futures included
-computed, calls, served429 = Counter(), Counter(), Counter()
+computed, calls, served429, starts = Counter(), Counter(), Counter(), Counter()
 chaos = {}  # endpoint -> (mode, until, factor)
 
 
@@ -30,6 +30,7 @@ def take(ep):
 
 
 async def compute(ep, key, attempt):
+    starts[key] += 1
     c = CFG[ep]; lo, hi = c["lat"]; lat = random.uniform(lo, hi)
     m = chaos.get(ep)
     if m and m[0] == "latency_spike" and time.monotonic() < m[1]:
@@ -95,7 +96,7 @@ async def stats():
 
 @app.post("/reset")
 async def reset():
-    cache.clear(); computed.clear(); calls.clear(); served429.clear(); chaos.clear()
+    cache.clear(); computed.clear(); calls.clear(); starts.clear(); served429.clear(); chaos.clear()
     for k, v in CFG.items():
         buckets[k] = [v["cap"], time.monotonic()]
     return {"ok": True}

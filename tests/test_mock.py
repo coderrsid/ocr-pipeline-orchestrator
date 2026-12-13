@@ -1,4 +1,4 @@
-import asyncio, random
+import asyncio, random, time
 import httpx, pytest
 from app.mock import main as m
 from app.mock.content import layout_for, vlm_for, truth_for
@@ -48,8 +48,11 @@ async def test_detached_compute_survives_cancel(c, monkeypatch):
     await asyncio.sleep(0.02)
     t.cancel()
     await asyncio.sleep(0)
+    t0 = time.monotonic()
     r = await c.post("/v1/predict/vlm", headers=H("k:2:vlm"))
     assert r.status_code == 200
+    assert time.monotonic() - t0 < 0.095  # joined the running compute (started ~20ms in), did not restart
+    assert m.starts["k:2:vlm"] == 1
     s = (await c.get("/stats")).json()
     assert s["computed_total"] == 1 and s["max_computed_per_key"] == 1
 
@@ -90,3 +93,14 @@ def test_truth_matches_outputs():
 async def test_truth_endpoint(c):
     r = await c.get("/truth/a:1")
     assert r.json() == truth_for("a:1")
+
+
+def test_layout_and_vlm_share_truth():
+    lay = [b["id"] for b in layout_for("j:1:layout")["blocks"]]
+    assert lay == [b["id"] for b in vlm_for("j:1:vlm")["blocks"]]
+    ids = set()
+    def walk(n):
+        ids.add(n["id"]); [walk(x) for x in n["children"]]
+    walk(truth_for("j:1"))
+    assert set(lay) <= ids
+    assert truth_for("j:1:layout") == truth_for("j:1:vlm") == truth_for("j:1")
