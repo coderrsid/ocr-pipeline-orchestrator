@@ -13,6 +13,9 @@ async def _doc(r, jid, status, total):
     yield f'{{"job_id":{json.dumps(jid)},"status":{json.dumps(status)},"pages":['
     for n in range(1, total + 1):
         p = await r.hgetall(keys.page(jid, n))
+        if not p:  # key expired mid-stream: close the document, flagged
+            yield '],"truncated":true}'
+            return
         vlm = p.get("vlm")
         fb = vlm == '{"fallback":true}'
         conf = "high" if p.get("state") == "FINAL" and not fb else "low"

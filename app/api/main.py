@@ -50,7 +50,8 @@ async def healthz():
 async def create_job(request: Request):
     job = await ingest(request)
     if "text/event-stream" in request.headers.get("accept", ""):
-        if sse.active >= sse.cfg.sse_max_streams:  # job exists; client attaches later via GET /events
+        resp = sse.open_stream(job.id, 0, job.accepted_event)
+        if resp is None:  # job exists; client attaches later via GET /events
             return JSONResponse({"job_id": job.id}, 202, headers={"Retry-After": "1"})
-        return sse.sse_response(sse.event_stream(job.id, 0, job.accepted_event))
+        return resp
     return {"job_id": job.id}

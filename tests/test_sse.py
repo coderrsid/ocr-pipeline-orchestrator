@@ -23,6 +23,8 @@ async def client(r, monkeypatch):
 async def finish(r, jid="j", total=2):
     s = Scripts(r)
     await make_job(r, jid, total)
+    await r.delete(keys.ev(jid))
+    await r.xadd(keys.ev(jid), {"e": json.dumps({"event": "job.accepted", "seq": 0})}, id="0-1")
     for n in range(1, total + 1):
         await layout(r, s, jid, n, total)
         await vlm(r, s, jid, n, total)
@@ -52,8 +54,9 @@ async def test_replay_from_last_event_id(client, r):
 async def test_stream_ends_on_job_completed(client, r):
     await finish(r)
     resp = await client.get("/jobs/j/events")
-    assert seqs(resp.text) == [1, 2, 3, 4, 5] and resp.text.rstrip().endswith("}")
+    assert seqs(resp.text) == [0, 1, 2, 3, 4, 5] and resp.text.rstrip().endswith("}")
     assert "event: job.completed" in resp.text
+    assert resp.text.startswith("id: 0\nevent: job.accepted")  # a fresh GET gets seq 0 first
 
 
 async def test_unknown_job_404(client):
@@ -139,19 +142,48 @@ async def test_stream_cap_503_and_counter_returns_to_zero(client, r, monkeypatch
     from dataclasses import replace
 
     from app.core.settings import settings
-    monkeypatch.setattr(sse, "active", 0)  # earlier tests abandon generators mid-stream
+    assert sse.active == 0
     await finish(r)
     monkeypatch.setattr(sse, "cfg", replace(settings, sse_max_streams=0))
     resp = await client.get("/jobs/j/events")
     assert resp.status_code == 503 and resp.headers["retry-after"] == "1"
     monkeypatch.setattr(sse, "cfg", settings)
     ok = await client.get("/jobs/j/events")
-    assert ok.status_code == 200, (ok.status_code, ok.text)
-    assert sse.active == 0
+    assert ok.status_code == 200 and sse.active == 0
     # client disconnect = generator close
     await r.hset(keys.job("k"), mapping={"status": "PROCESSING"})
-    gen = sse.event_stream("k", 0, {"event": "job.accepted", "seq": 0})
-    await gen.__anext__()
+    resp = sse.open_stream("k", 0, {"event": "job.accepted", "seq": 0})
     assert sse.active == 1
+    gen = resp.body_iterator
+    await gen.__anext__()
     await gen.aclose()
     assert sse.active == 0
+    # response built but never started (client gone): GC returns the slot
+    resp = sse.open_stream("k", 0)
+    assert sse.active == 1
+    del resp, gen
+    import gc; gc.collect()
+    assert sse.active == 0
+
+
+async def test_concurrent_requests_over_cap_admit_exactly_cap(client, r, monkeypatch):
+    from dataclasses import replace
+
+    from app.core.settings import settings
+    monkeypatch.setattr(sse, "cfg", replace(settings, sse_max_streams=3))
+    await r.hset(keys.job("k"), mapping={"status": "PROCESSING"})
+    tasks = [asyncio.create_task(client.get("/jobs/k/events")) for _ in range(8)]
+    await asyncio.sleep(0.5)
+    done = [t for t in tasks if t.done()]
+    assert len(done) == 5 and all(t.result().status_code == 503 for t in done)
+    assert sse.active == 3
+    for t in tasks:
+        t.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def test_result_truncated_when_page_key_expires(client, r):
+    await finish(r)
+    await r.delete(keys.page("j", 2))
+    d = (await client.get("/jobs/j/result")).json()
+    assert d["truncated"] is True and [p["page"] for p in d["pages"]] == [1]
