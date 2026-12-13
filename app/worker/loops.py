@@ -2,6 +2,7 @@
 import asyncio
 import os
 import random
+import time
 from dataclasses import replace
 
 from redis.exceptions import ResponseError
@@ -12,6 +13,7 @@ from app.core.redisx import connect
 from app.core.scripts import Scripts
 from app.core.settings import settings
 from app.worker import pages
+from app.worker.limiter import GradientLimiter
 from app.worker.client import Failed, ModelClient, Ok, RateLimited
 
 BLOCK_MS = 2000  # < socket timeout, so a blocked read never looks dead (§12.3)
@@ -19,11 +21,11 @@ MAX_429_WAIT_S = 2.0
 
 
 class ConsumerLoop:
-    def __init__(self, name: str, ep: str, streams: list[str], slots: int, priority: bool, *,
+    def __init__(self, name: str, ep: str, streams: list[str], limiter: GradientLimiter, priority: bool, *,
                  r, scripts: Scripts, redis_url: str = settings.redis_url, client: ModelClient | None = None):
-        self.name, self.ep, self.streams, self.slots, self.priority = name, ep, streams, slots, priority
+        self.name, self.ep, self.streams, self.limiter, self.priority = name, ep, streams, limiter, priority
         self.r, self.scripts, self.redis_url = r, scripts, redis_url
-        self.client = client or ModelClient(settings.mock_url, slots)
+        self.client = client or ModelClient(settings.mock_url, limiter.max)
         self.consumer = f"{settings.worker}-{name}"
         self.inflight: set[asyncio.Task] = set()
 
@@ -37,7 +39,7 @@ class ConsumerLoop:
                     if "BUSYGROUP" not in str(e):
                         raise
             while True:
-                free = self.slots - len(self.inflight)
+                free = self.limiter.limit - len(self.inflight)  # a shrunk limit just stops reads until tasks drain
                 if free <= 0:
                     await asyncio.wait(self.inflight, return_when=asyncio.FIRST_COMPLETED)
                     continue
@@ -89,7 +91,16 @@ class ConsumerLoop:
         attempt = msg.attempt
         while True:
             await self.take()
-            out = await self.client.call(self.ep, replace(msg, attempt=attempt), body)
+            await self.limiter.acquire()
+            t0 = time.monotonic()
+            out = None
+            try:
+                out = await self.client.call(self.ep, replace(msg, attempt=attempt), body)
+            finally:  # RTT = model call only; 429s, fast errors and cancels free the slot without a sample
+                if isinstance(out, Ok) or (isinstance(out, Failed) and out.reason == "timeout"):
+                    self.limiter.release(time.monotonic() - t0, isinstance(out, Failed))
+                else:
+                    self.limiter.release(None)
             if isinstance(out, Ok):
                 await self.scripts.on_ok(self.ep)
                 return out

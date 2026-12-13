@@ -1,0 +1,70 @@
+import asyncio
+
+from app.worker.limiter import GradientLimiter
+
+
+class Clock:
+    t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def feed(lim, clock, rtt, n):
+    for _ in range(n):
+        clock.t += 0.01  # synthetic RTTs: the 10 s window never expires mid-test
+        lim.release(rtt, False)
+
+
+def mk():
+    c = Clock()
+    return GradientLimiter(2, 32, 16, tolerance=2.0, clock=c), c
+
+
+def test_limit_shrinks_on_latency_spike():
+    lim, c = mk()
+    feed(lim, c, 2.0, 50)
+    feed(lim, c, 6.0, 50)
+    assert lim.limit < 16
+
+
+def test_limit_recovers():
+    lim, c = mk()
+    feed(lim, c, 2.0, 50)
+    feed(lim, c, 6.0, 50)
+    low = lim.limit
+    feed(lim, c, 2.0, 100)
+    assert lim.limit > low and lim.limit >= 14
+
+
+def test_single_spike_tolerated():
+    lim, c = mk()
+    feed(lim, c, 2.0, 50)
+    before = lim.limit
+    feed(lim, c, 6.0, 1)
+    assert abs(lim.limit - before) <= 0.2 * before
+
+
+def test_dropped_shrinks_and_none_rtt_is_not_a_sample():
+    lim, c = mk()
+    lim.release(None, False)
+    assert lim.limit == 16
+    lim.release(1.0, True)
+    assert lim.limit == int(16 * 0.9)
+
+
+async def test_never_exceeds_limit_under_concurrency():
+    lim, c = mk()
+    seen = []
+
+    async def task(i):
+        await lim.acquire()
+        seen.append((lim.inflight, lim.limit))
+        await asyncio.sleep(0)
+        # first 50 completions report a spike so the limit shrinks while others wait
+        c.t += 0.01
+        lim.release(2.0 if i < 10 else 8.0, False)
+
+    await asyncio.gather(*(task(i) for i in range(100)))
+    assert len(seen) == 100 and lim.inflight == 0
+    assert all(n <= int(l) for n, l in seen)

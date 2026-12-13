@@ -25,6 +25,10 @@ class Settings:
     layout_timeout_s: float = 1.0
     vlm_timeout_s: float = 6.0
     max_attempts: int = 3
+    # adaptive in-flight limits (min, max, initial, tolerance) per loop (§10.3)
+    vlm_limit: tuple = (2, 32, 16, 2.0)
+    hi_limit: tuple = (4, 32, 32, 1.5)
+    layout_limit: tuple = (4, 64, 64, 1.5)
     # circuit breaker: open when >= fail_ratio of the last `window` calls failed
     breaker_window: int = 20
     breaker_fail_ratio: float = 0.5

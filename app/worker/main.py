@@ -4,6 +4,7 @@ from app.core import keys, log
 from app.core.redisx import connect
 from app.core.scripts import Scripts
 from app.core.settings import settings
+from app.worker.limiter import GradientLimiter
 from app.worker.loops import ConsumerLoop
 
 
@@ -11,10 +12,11 @@ async def build(redis_url: str = settings.redis_url):
     """The three loops of one worker (§9.2: page 1's lane has its own loop, slots and token reserve)."""
     r = await connect(redis_url, pool_size=128, warm=32, wait_s=5)  # shared by up to 112 page tasks
     s = Scripts(r)
+    lim = lambda t: GradientLimiter(*t[:3], tolerance=t[3])
     kw = dict(r=r, scripts=s, redis_url=redis_url)
-    return [ConsumerLoop("hi", "layout", [keys.Q_LAYOUT_HI], 32, True, **kw),
-            ConsumerLoop("layout", "layout", [keys.Q_LAYOUT], 64, False, **kw),
-            ConsumerLoop("vlm", "vlm", [keys.Q_VLM], 16, False, **kw)], r
+    return [ConsumerLoop("hi", "layout", [keys.Q_LAYOUT_HI], lim(settings.hi_limit), True, **kw),
+            ConsumerLoop("layout", "layout", [keys.Q_LAYOUT], lim(settings.layout_limit), False, **kw),
+            ConsumerLoop("vlm", "vlm", [keys.Q_VLM], lim(settings.vlm_limit), False, **kw)], r
 
 
 async def main():
