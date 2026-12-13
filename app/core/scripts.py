@@ -65,4 +65,4 @@ class Scripts:
                               args=[msg_id, member, due_ms, msg.stage, msg.attempt])
 
     async def move_due(self, limit: int = 100) -> int:
-        return int(await self.s["move_due"](keys=[keys.Q_DELAY], args=[limit]))
+        return int(await self.s["move_due"](keys=[keys.Q_DELAY, keys.Q_DEAD], args=[limit]))

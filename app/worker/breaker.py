@@ -28,14 +28,15 @@ class Breaker:
             return True
         return False
 
-    def record(self, ok: bool):
+    def record(self, ok: bool, probe: bool = False):
+        """`probe` = this call was admitted in half-open. Only a probe's outcome decides half-open; other
+        outcomes that land while open or half-open come from calls started before the trip and are ignored."""
         s = self.state
-        if s == "open":
-            return  # stragglers from before the trip don't count
-        if s == "half_open":
-            self.probe_at = None
-            self.opened_at = None if ok else self.clock()
-            self.results.clear()
+        if s != "closed":
+            if probe and s == "half_open":
+                self.probe_at = None
+                self.opened_at = None if ok else self.clock()
+                self.results.clear()
             return
         self.results.append(ok)
         if len(self.results) == self.results.maxlen and self.results.count(False) >= self.threshold * len(self.results):

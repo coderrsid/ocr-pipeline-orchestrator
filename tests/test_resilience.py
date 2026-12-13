@@ -13,11 +13,11 @@ from app.core import keys
 from app.core.messages import PageMsg
 from app.core.scripts import Scripts
 from app.core.settings import settings
-from app.worker import client as wc, loops
+from app.worker import client as wc, loops, main as wmain
 from app.worker.breaker import Breaker
 from test_commit import deliver, make_job
 from test_ingest import pdf_bytes
-from test_worker_flow import hi_loop, one_page, sse_post, stack  # noqa: F401  (fixtures)
+from test_worker_flow import DB1, hi_loop, one_page, sse_post, stack  # noqa: F401  (fixtures)
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -78,11 +78,15 @@ def test_breaker_half_open_single_probe():
     c.t = 5.0
     assert b.state == "half_open"
     assert b.allow() and not b.allow() and not b.allow()  # exactly one probe
-    b.record(False)  # probe failed: open again for another 5 s
+    b.record(True)  # a straggler from before the trip: ignored
+    assert b.state == "half_open"
+    b.record(False, probe=True)  # probe failed: open again for another 5 s
     assert b.state == "open" and not b.allow()
+    b.record(True, probe=True)  # a late second probe report while open: ignored
+    assert b.state == "open"
     c.t = 10.0
     assert b.allow() and not b.allow()
-    b.record(True)  # probe succeeded: closed with a fresh window
+    b.record(True, probe=True)  # probe succeeded: closed with a fresh window
     assert b.state == "closed" and all(b.allow() for _ in range(5))
     for _ in range(19):
         b.record(False)
@@ -148,6 +152,19 @@ async def test_move_due_respects_limit(r):
         await s.delay(m, keys.Q_VLM, await deliver(r, keys.Q_VLM, m), 0)
     assert await s.move_due(limit=2) == 2 and await r.zcard(keys.Q_DELAY) == 3
     assert await s.move_due() == 3 and await r.xlen(keys.Q_VLM) == 5
+
+
+async def test_move_due_dead_letters_bad_members(r):
+    """A member that can't be decoded or re-added must not block the batch or vanish."""
+    s = Scripts(r)
+    await r.set("not-a-stream", "x")  # XADD to it fails WRONGTYPE
+    good = json.dumps({"stream": keys.Q_VLM, "msg": PageMsg("j", 1, 1, "vlm", 0, "").dumps()})
+    bad = ['{"oops"', json.dumps({"stream": "not-a-stream", "msg": "{}"}), json.dumps([1])]
+    await r.zadd(keys.Q_DELAY, {m: 0 for m in [*bad, good]})
+    assert await s.move_due() == 4 and await r.zcard(keys.Q_DELAY) == 0
+    assert await r.xlen(keys.Q_VLM) == 1
+    dead = await r.xrange(keys.Q_DEAD)
+    assert sorted(f["m"] for _, f in dead) == sorted(bad) and all(f["reason"] == "bad delay member" for _, f in dead)
 
 
 # ---- 429 handling (loop unit) ----
@@ -234,18 +251,20 @@ async def test_429_spends_no_attempts(stack, r, mock):
 
 
 async def test_breaker_open_defers_then_deadline_fallback(stack, r, mock, monkeypatch):
-    cfg(monkeypatch, breaker_deadline_s=3.0)  # 30 s in production; open_s stays 5 s so no probe fires
+    cfg(monkeypatch, breaker_deadline_s=3.0)  # 30 s in production
     await chaos(mock, "vlm", "vlm_down", 40)
+    br = stack.loops[2].breaker
+    br.open_s = 1.0  # < deadline: half-open probes really fire and fail during the wait
     for _ in range(20):
-        stack.loops[2].breaker.record(False)
+        br.record(False)
     evs = await sse_post(stack, pdf_bytes(1))
     [(t_lay, _)] = by(evs, "page.layout")
     [(t_fin, fin)] = by(evs, "page.final")
     assert fin["fallback"] and fin["confidence"] == "low"
     assert 3.0 <= t_fin - t_lay < 4.5, t_fin - t_lay  # at the deadline, not before
     jid = evs[0][1]["job_id"]
-    assert await r.hget(keys.page(jid, 1), "attempts_vlm") in (None, "0")  # deferral spends no attempt
-    assert (await mock.get("/stats")).json()["calls_total"] == 1  # only the layout call reached the mock
+    assert await r.hget(keys.page(jid, 1), "attempts_vlm") in (None, "0")  # deferrals and probes spend none
+    assert (await mock.get("/stats")).json()["calls_total"] >= 2  # the layout call + at least one VLM probe
 
 
 async def test_waiting_messages_not_pending(stack, r, monkeypatch):
@@ -305,3 +324,47 @@ async def test_layout_deadline_marks_failed(stack, r, mock, monkeypatch):
     jid = evs[0][1]["job_id"]
     assert await r.hget(keys.job(jid), "status") == "COMPLETED_DEGRADED"
     assert int(await r.hget(keys.page(jid, 1), "attempts_layout")) >= 2
+
+
+async def test_slot_budget_bounds_pending_time(r, tmp_path, monkeypatch):
+    """Floored VLM bucket (1 rps, empty) with 8 slot holders: without a budget the last holder waits ~8 s
+    pending. Every entry must be acked or parked within max_slot_s of its read (§12.3)."""
+    budget = 2.0
+    cfg(monkeypatch, max_slot_s=budget, vlm_timeout_s=0.3)
+    loops_, wr = await wmain.build(DB1)
+    vl = loops_[2]
+    s = vl.scripts
+    monkeypatch.setattr(s, "on_ok", lambda ep: asyncio.sleep(0))  # keep the bucket floored
+
+    async def ok(ep, msg, body):
+        return wc.Ok({"text": "x"})
+    monkeypatch.setattr(vl.client, "call", ok)
+    n = 8
+    await make_job(r, "j", n)
+    (tmp_path / "j.bin").write_bytes(pdf_bytes(n))
+    await r.hset(keys.job("j"), "path", str(tmp_path / "j.bin"))
+    for i in range(1, n + 1):
+        await r.hset(keys.page("j", i), mapping={"state": "LAYOUT_DONE", "layout": "{}"})
+    sec, us = await r.time()
+    now = sec + us / 1e6
+    await r.hset("rl:vlm", mapping={"tokens": 0, "ts": now, "rate": 1, "dec_ts": now, "inc_ts": now})
+    for i in range(1, n + 1):
+        await r.xadd(keys.Q_VLM, {"m": PageMsg("j", i, n, "vlm", 0, "").dumps()})
+    task = asyncio.create_task(vl.run())  # no mover: parked entries stay in q:delay
+    worst = 0
+    t_end = time.monotonic() + budget + 2
+    try:
+        while time.monotonic() < t_end:
+            for e in await r.xpending_range(keys.Q_VLM, keys.GROUP, min="-", max="+", count=100):
+                worst = max(worst, e["time_since_delivered"])
+            await asyncio.sleep(0.05)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await wr.aclose()
+    assert worst <= (budget + 0.3) * 1000, worst
+    assert (await r.xpending(keys.Q_VLM, keys.GROUP))["pending"] == 0
+    finals = int(await r.hget(keys.job("j"), "pages_final"))
+    parked = [PageMsg.loads(json.loads(m)["msg"]) for m in await r.zrange(keys.Q_DELAY, 0, -1)]
+    assert finals >= 1 and len(parked) >= 1 and finals + len(parked) == n
+    assert all(m.attempt == 0 for m in parked)  # parking spends no attempt

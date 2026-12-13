@@ -32,6 +32,7 @@ class Settings:
     max_429_wait_s: float = 2.0  # §10.2: a 429 keeps the slot and waits min(Retry-After, this)
     max_429_streak: int = 5  # then the page is parked in q:delay so it never sits pending near janitor_idle_s
     mover_interval_s: float = 0.1
+    max_slot_s: float = 15.0  # read → ack/park budget for one page task; well under janitor_idle_s (§12.3)
     # adaptive in-flight limits (min, max, initial, tolerance) per loop (§10.3)
     vlm_limit: tuple = (2, 32, 16, 2.0)
     hi_limit: tuple = (4, 32, 32, 1.5)
