@@ -255,6 +255,18 @@ async def test_count_timeout_422_releases_after_child_dead(client, r, monkeypatc
     assert await reserved(r) == 0 and not list(client.tmp.iterdir())
 
 
+async def test_counter_busy_503_releases(client, r):
+    c = app.state.counter
+    await c.lock.acquire()  # a count is running and the queue wait (2 s) runs out
+    try:
+        resp = await client.post("/jobs", content=pdf_bytes(3))
+    finally:
+        c.lock.release()
+    assert resp.status_code == 503 and resp.headers["retry-after"] == "1"
+    assert await reserved(r) == 0 and int(await r.get(keys.RESERVED_BYTES) or 0) == 0
+    assert not list(client.tmp.iterdir())
+
+
 async def test_winner_commit_fails_then_retry_works(client, r, monkeypatch):
     from redis.asyncio.client import Pipeline
     orig, calls = Pipeline.execute, []

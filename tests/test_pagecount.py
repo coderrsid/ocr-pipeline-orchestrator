@@ -10,11 +10,13 @@ import pytest
 import pytest_asyncio
 from PIL import Image
 
-from app.api.pagecount import PageCounter, PageCountError
+from app.api.pagecount import PageCountBusy, PageCounter, PageCountError, _parse
 
-# child whose count_pages stalls on a "slow" path and dies on a "crash" path
+# child whose count_pages stalls on a "slow" path and dies on a "crash" path; starts 1 s late while SLOWSTART exists
 RIGGED = [sys.executable, "-c", """
-import os, time
+import os, sys, time
+if os.path.exists(sys.argv[1]):
+    time.sleep(1)
 import app.api.pagecount as pc
 real = pc.count_pages
 def rigged(path, kind, limit):
@@ -43,8 +45,8 @@ def img(tmp, name, fmt, frames=1):
 
 
 @pytest_asyncio.fixture
-async def rigged():
-    c = PageCounter(RIGGED)
+async def rigged(tmp_path):
+    c = PageCounter(RIGGED + [str(tmp_path / "slowstart")])
     await c.start()
     yield c
     await c.stop()
@@ -105,8 +107,60 @@ async def test_cancelled_caller_does_not_leak_stale_reply(rigged, tmp_path):
 
 async def test_concurrent_counts_serialised_and_correct(counter, tmp_path):
     paths = [pdf(tmp_path, f"p{i}", i + 1) for i in range(20)]
-    got = await asyncio.gather(*(counter.count(p, "pdf", 100) for p in paths))
+    got = []
+    for batch in (paths[:9], paths[9:18], paths[18:]):  # 1 running + 8 queued is the most one counter takes
+        got += await asyncio.gather(*(counter.count(p, "pdf", 100) for p in batch))
     assert got == list(range(1, 21))
+
+
+async def test_cancel_during_respawn_does_not_desync(rigged, tmp_path):
+    (tmp_path / "x.slow").write_bytes(b"")
+    (tmp_path / "slowstart").write_bytes(b"")
+    t = asyncio.create_task(rigged.count(str(tmp_path / "x.slow"), "pdf", 100, timeout=0.3))
+    await asyncio.sleep(0.6)  # timed out at 0.3 s; now inside start(), waiting for the slow child's "ready"
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    (tmp_path / "slowstart").unlink()
+    a, b = pdf(tmp_path, "a", 3), pdf(tmp_path, "b", 5)
+    assert await rigged.count(a, "pdf", 100) == 3
+    assert await rigged.count(b, "pdf", 100) == 5
+
+
+async def test_ninth_waiter_busy_at_once(rigged, tmp_path):
+    (tmp_path / "x.slow").write_bytes(b"")
+    slow = asyncio.create_task(rigged.count(str(tmp_path / "x.slow"), "pdf", 100, timeout=1.0))
+    await asyncio.sleep(0.05)
+    paths = [pdf(tmp_path, f"w{i}", i + 1) for i in range(8)]
+    waiters = [asyncio.create_task(rigged.count(p, "pdf", 100)) for p in paths]
+    await asyncio.sleep(0.05)
+    t = time.monotonic()
+    with pytest.raises(PageCountBusy):
+        await rigged.count(paths[0], "pdf", 100)
+    assert time.monotonic() - t < 0.05
+    with pytest.raises(PageCountError, match="^timeout$"):
+        await slow
+    assert await asyncio.gather(*waiters) == list(range(1, 9))  # the 8 queued ones all got served
+
+
+async def test_waiter_over_lock_wait_busy(rigged, tmp_path):
+    (tmp_path / "x.slow").write_bytes(b"")
+    slow = asyncio.create_task(rigged.count(str(tmp_path / "x.slow"), "pdf", 100, timeout=3.0))
+    await asyncio.sleep(0.05)
+    t = time.monotonic()
+    with pytest.raises(PageCountBusy):
+        await rigged.count(pdf(tmp_path, "ok", 2), "pdf", 100)
+    assert 1.9 < time.monotonic() - t < 2.5
+    with pytest.raises(PageCountError):
+        await slow
+    assert rigged.waiting == 0
+
+
+async def test_rlimit_too_low_fails_at_start():
+    c = PageCounter([sys.executable, "-c", "import app.api.pagecount as pc; pc.AS_BYTES = 1024**2; pc.serve()"])
+    with pytest.raises(RuntimeError, match="failed to start"):
+        await c.start()
+    assert c.proc.returncode is not None and not c.ready
 
 
 async def test_queue_time_not_charged_to_timeout(rigged, tmp_path):
@@ -173,3 +227,11 @@ async def test_latency_and_rss(counter, tmp_path):
     rss = next(int(ln.split()[1]) for ln in open(f"/proc/{counter.pid}/status") if ln.startswith("VmRSS:"))
     print(f"\nPAGECOUNT median={med:.3f}ms p99={sorted(ts)[197]*1000:.3f}ms child_rss={rss / 1024:.1f}MiB")
     assert med < 3.0
+
+
+@pytest.mark.parametrize("line,want", [
+    (b"[true, 3]\n", [True, 3]), (b'[false, "unreadable pdf: X"]\n', [False, "unreadable pdf: X"]),
+    (b"", None), (b"ready\n", None), (b"[true]\n", None), (b'[true, "3"]\n', None), (b"[true, true]\n", None),
+    (b"[false, 1]\n", None), (b'{"a": 1}\n', None)])
+def test_reply_parse_rejects_anything_but_a_reply(line, want):
+    assert _parse(line) == want  # None => count() treats the stream as desynced: respawn + "crashed"

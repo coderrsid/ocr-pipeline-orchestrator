@@ -10,7 +10,7 @@ from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import MultipartParser, parse_options_header
 from redis.exceptions import WatchError
 
-from app.api.pagecount import PageCountError
+from app.api.pagecount import PageCountBusy, PageCountError
 from app.core import keys
 from app.core.messages import PageMsg
 from app.core.settings import settings as cfg  # tests swap this module attribute
@@ -166,6 +166,8 @@ async def ingest(request: Request) -> Job:
             total = await request.app.state.counter.count(path, sink.kind, cfg.max_pages)
         except PageCountError as e:
             raise HTTPException(422, "page count timed out" if e.args[0] == "timeout" else e.args[0]) from None
+        except PageCountBusy:
+            raise HTTPException(503, "page counter busy", headers={"Retry-After": "1"}) from None
         if not 1 <= total <= cfg.max_pages:
             raise HTTPException(422, f"page count {total} outside 1..{cfg.max_pages}")
         await scripts.release(cfg.max_pages - total, nbytes - sink.n)  # keep what the job really uses

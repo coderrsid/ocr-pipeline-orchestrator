@@ -5,6 +5,7 @@ reaps it and starts a fresh one. Wire format: one JSON line per request on the c
 its stdout. The child imports only pikepdf and Pillow (§17 memory budget).
 """
 import asyncio
+import io
 import json
 import os
 import sys
@@ -12,17 +13,27 @@ import sys
 MAX_OBJECTS = 200_000
 CPU_SECONDS = 15
 AS_BYTES = 512 * 1024**2
+MAX_WAITERS = 8  # bounded queue behind a slow count: hostile files can't park legit uploads for minutes
+LOCK_WAIT = 2.0
+START_WAIT = 10.0
+HEADROOM = 64 * 1024**2
 
 
 class PageCountError(Exception):
     """args[0] is the reason: "timeout", "crashed", or the child's "unreadable <kind>: …" text."""
 
 
+class PageCountBusy(Exception):
+    """Too many requests already queued for this counter, or the queue wait ran out; retry shortly."""
+
+
 class PageCounter:
     def __init__(self, cmd=None):
         self.cmd = cmd or [sys.executable, "-m", "app.api.pagecount"]
         self.proc = None
+        self.ready = False  # True only between a completed handshake and the next stop()
         self.lock = asyncio.Lock()
+        self.waiting = 0
 
     @property
     def pid(self):
@@ -31,11 +42,19 @@ class PageCounter:
     async def start(self):
         self.proc = await asyncio.create_subprocess_exec(*self.cmd, stdin=asyncio.subprocess.PIPE,
                                                          stdout=asyncio.subprocess.PIPE)
-        if await self.proc.stdout.readline() != b"ready\n":
+        try:
+            async with asyncio.timeout(START_WAIT):
+                line = await self.proc.stdout.readline()
+        except BaseException:  # cancelled or slow: never leave an unread "ready" behind for the next request
+            self.proc.kill()
+            raise
+        if line != b"ready\n":
             await self.stop()
             raise RuntimeError("page counter child failed to start")
+        self.ready = True
 
     async def stop(self):
+        self.ready = False
         if self.proc is not None:
             if self.proc.returncode is None:
                 self.proc.kill()
@@ -46,29 +65,57 @@ class PageCounter:
         await self.start()
 
     async def count(self, path: str, kind: str, max_pages: int, timeout: float = 10.0) -> int:
-        async with self.lock:  # taken before the clock starts: queue time is not parse time
-            if self.proc.returncode is not None:  # died while idle (e.g. OOM-killed): don't fail this request
-                await self._respawn()
-            try:
-                async with asyncio.timeout(timeout):
-                    self.proc.stdin.write(json.dumps([path, kind, max_pages]).encode() + b"\n")
-                    await self.proc.stdin.drain()
-                    line = await self.proc.stdout.readline()
-            except TimeoutError:
-                await self._respawn()
-                raise PageCountError("timeout") from None
-            except (BrokenPipeError, ConnectionResetError):
-                line = b""
-            except BaseException:  # caller cancelled mid-request: its late reply must not reach the next caller
-                await self._respawn()
-                raise
-            if not line:
-                await self._respawn()
-                raise PageCountError("crashed")
-            ok, val = json.loads(line)
-            if not ok:
-                raise PageCountError(val)
-            return val
+        if self.waiting >= MAX_WAITERS:
+            raise PageCountBusy()
+        self.waiting += 1
+        try:
+            async with asyncio.timeout(LOCK_WAIT):
+                await self.lock.acquire()
+        except TimeoutError:
+            raise PageCountBusy() from None
+        finally:
+            self.waiting -= 1
+        try:  # lock taken before the count clock starts: queue time is not parse time
+            return await self._count(path, kind, max_pages, timeout)
+        finally:
+            self.lock.release()
+
+    async def _count(self, path, kind, max_pages, timeout):
+        # half-started (a cancelled respawn) or died while idle (e.g. OOM-killed): fresh child first
+        if not self.ready or self.proc.returncode is not None:
+            await self._respawn()
+        try:
+            async with asyncio.timeout(timeout):
+                self.proc.stdin.write(json.dumps([path, kind, max_pages]).encode() + b"\n")
+                await self.proc.stdin.drain()
+                line = await self.proc.stdout.readline()
+        except TimeoutError:
+            await self._respawn()
+            raise PageCountError("timeout") from None
+        except (BrokenPipeError, ConnectionResetError):
+            line = b""
+        except BaseException:  # caller cancelled mid-request: its late reply must not reach the next caller
+            await self._respawn()
+            raise
+        reply = _parse(line)
+        if reply is None:  # EOF or garbage: the stream can't be trusted to line up any more
+            await self._respawn()
+            raise PageCountError("crashed")
+        ok, val = reply
+        if not ok:
+            raise PageCountError(val)
+        return val
+
+
+def _parse(line: bytes):
+    try:
+        reply = json.loads(line)
+    except ValueError:
+        return None
+    if isinstance(reply, list) and len(reply) == 2 and (reply[0] is True and type(reply[1]) is int
+                                                       or reply[0] is False and isinstance(reply[1], str)):
+        return reply
+    return None
 
 
 # ---- child side ----
@@ -108,6 +155,14 @@ def serve():
     import pikepdf  # noqa: F401  warm before "ready" so the first count isn't charged the import
     from PIL import Image  # noqa: F401
     resource.setrlimit(resource.RLIMIT_AS, (AS_BYTES, AS_BYTES))
+    tiny = io.BytesIO()  # self-test under the limits: an RLIMIT_AS too low fails here, at startup, not per upload
+    with pikepdf.new() as p:
+        p.add_blank_page()
+        p.save(tiny)
+    with pikepdf.open(tiny, attempt_recovery=False) as p:
+        if len(p.pages) != 1:
+            raise SystemExit("page counter self-test failed")
+    del bytearray(HEADROOM)[:]  # and room left to parse a real file (calloc'd mmap: address space, not RSS)
     out = os.fdopen(os.dup(1), "wb", buffering=0)
     os.dup2(2, 1)  # stray library output goes to stderr, never into the reply pipe
     out.write(b"ready\n")
