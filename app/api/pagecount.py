@@ -13,8 +13,7 @@ import sys
 MAX_OBJECTS = 200_000
 CPU_SECONDS = 15
 AS_BYTES = 512 * 1024**2
-MAX_WAITERS = 8  # bounded queue behind a slow count: hostile files can't park legit uploads for minutes
-LOCK_WAIT = 2.0
+LOCK_WAIT = 2.0  # max queue wait behind a slow count: hostile files can't park legit uploads for minutes
 START_WAIT = 10.0
 HEADROOM = 64 * 1024**2
 
@@ -28,7 +27,9 @@ class PageCountBusy(Exception):
 
 
 class PageCounter:
-    def __init__(self, cmd=None):
+    def __init__(self, cmd=None, max_waiters=None):
+        from app.core.settings import settings
+        self.max_waiters = settings.pagecount_max_waiters if max_waiters is None else max_waiters
         self.cmd = cmd or [sys.executable, "-m", "app.api.pagecount"]
         self.proc = None
         self.ready = False  # True only between a completed handshake and the next stop()
@@ -65,7 +66,7 @@ class PageCounter:
         await self.start()
 
     async def count(self, path: str, kind: str, max_pages: int, timeout: float = 10.0) -> int:
-        if self.waiting >= MAX_WAITERS:
+        if self.waiting >= self.max_waiters:
             raise PageCountBusy()
         self.waiting += 1
         try:

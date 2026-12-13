@@ -107,10 +107,14 @@ async def test_cancelled_caller_does_not_leak_stale_reply(rigged, tmp_path):
 
 async def test_concurrent_counts_serialised_and_correct(counter, tmp_path):
     paths = [pdf(tmp_path, f"p{i}", i + 1) for i in range(20)]
-    got = []
-    for batch in (paths[:9], paths[9:18], paths[18:]):  # 1 running + 8 queued is the most one counter takes
-        got += await asyncio.gather(*(counter.count(p, "pdf", 100) for p in batch))
+    got = await asyncio.gather(*(counter.count(p, "pdf", 100) for p in paths))
     assert got == list(range(1, 21))
+
+
+async def test_burst_of_50_all_served(counter, tmp_path):
+    p = pdf(tmp_path, "small", 2)
+    got = await asyncio.gather(*(counter.count(p, "pdf", 100) for _ in range(50)), return_exceptions=True)
+    assert got == [2] * 50  # a PageCountBusy anywhere would show up here
 
 
 async def test_cancel_during_respawn_does_not_desync(rigged, tmp_path):
@@ -127,11 +131,12 @@ async def test_cancel_during_respawn_does_not_desync(rigged, tmp_path):
     assert await rigged.count(b, "pdf", 100) == 5
 
 
-async def test_ninth_waiter_busy_at_once(rigged, tmp_path):
+async def test_waiter_over_cap_busy_at_once(rigged, tmp_path):
+    assert rigged.max_waiters == 64
+    paths = [pdf(tmp_path, f"w{i}", i % 9 + 1) for i in range(64)]
     (tmp_path / "x.slow").write_bytes(b"")
     slow = asyncio.create_task(rigged.count(str(tmp_path / "x.slow"), "pdf", 100, timeout=1.0))
     await asyncio.sleep(0.05)
-    paths = [pdf(tmp_path, f"w{i}", i + 1) for i in range(8)]
     waiters = [asyncio.create_task(rigged.count(p, "pdf", 100)) for p in paths]
     await asyncio.sleep(0.05)
     t = time.monotonic()
@@ -140,7 +145,7 @@ async def test_ninth_waiter_busy_at_once(rigged, tmp_path):
     assert time.monotonic() - t < 0.05
     with pytest.raises(PageCountError, match="^timeout$"):
         await slow
-    assert await asyncio.gather(*waiters) == list(range(1, 9))  # the 8 queued ones all got served
+    assert await asyncio.gather(*waiters) == [i % 9 + 1 for i in range(64)]  # all 64 queued ones got served
 
 
 async def test_waiter_over_lock_wait_busy(rigged, tmp_path):
