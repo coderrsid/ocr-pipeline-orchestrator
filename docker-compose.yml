@@ -20,6 +20,9 @@ services:
     <<: *app
     command: uvicorn app.mock.main:app --host 0.0.0.0 --port 8001 --loop uvloop --no-access-log
     ports: ["8001:8001"]
+    environment:
+      <<: *env
+      MOCK_FAST: ${MOCK_FAST:-0}  # 1 = 5 ms layout / 20 ms VLM, for integration tests
     restart: on-failure
     depends_on:
       redis: {condition: service_healthy}

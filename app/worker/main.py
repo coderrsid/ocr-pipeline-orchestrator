@@ -1,16 +1,29 @@
 import asyncio
 
-from app.core import log
+from app.core import keys, log
 from app.core.redisx import connect
+from app.core.scripts import Scripts
 from app.core.settings import settings
+from app.worker.loops import ConsumerLoop, HiGate
+
+
+async def build(redis_url: str = settings.redis_url):
+    """The three loops of one worker (§9.2: page 1's lane has its own loop, slots and token reserve)."""
+    r = await connect(redis_url, pool_size=128, warm=32, wait_s=5)  # shared by up to 112 page tasks
+    s = Scripts(r)
+    kw, gate = dict(r=r, scripts=s, redis_url=redis_url), HiGate()
+    return [ConsumerLoop("hi", "layout", [keys.Q_LAYOUT_HI], 32, True, gate=gate, **kw),
+            ConsumerLoop("layout", "layout", [keys.Q_LAYOUT], 64, False, gate=gate, **kw),
+            ConsumerLoop("vlm", "vlm", [keys.Q_VLM], 16, False, **kw)], r
 
 
 async def main():
     log.bind(worker=settings.worker)
-    await connect(settings.redis_url, pool_size=16)
+    loops, _ = await build()
     log.get().info("worker_ready")
-    await asyncio.Event().wait()  # later tasks start the loops here
+    await asyncio.gather(*(l.run() for l in loops))
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    import uvloop
+    uvloop.run(main())

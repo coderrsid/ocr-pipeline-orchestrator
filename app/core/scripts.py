@@ -55,5 +55,5 @@ class Scripts:
         return int(await self.s["commit"](
             keys=[keys.page(msg.job, msg.page), keys.job(msg.job), keys.seq(msg.job), keys.ev(msg.job),
                   stream, keys.Q_VLM, keys.RESERVED_PAGES, keys.RESERVED_BYTES],
-            args=[msg.stage, msg_id, json.dumps(result, separators=(",", ":")), nxt, msg.page, msg.total,
+            args=[msg.stage, msg_id, json.dumps(result, separators=(",", ":"), allow_nan=False), nxt, msg.page, msg.total,
                   mode, self.cfg.retention_s, msg.job, msg.trace]))
