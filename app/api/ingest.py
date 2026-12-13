@@ -1,23 +1,20 @@
 """POST /jobs ingestion (§8): admit, spool the upload to disk in bounded chunks, count pages, enqueue atomically."""
-import asyncio
 import json
 import os
 import time
 import uuid
 from dataclasses import dataclass
 
-import pikepdf
 from fastapi import HTTPException, Request
-from PIL import Image
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import MultipartParser, parse_options_header
 from redis.exceptions import WatchError
 
+from app.api.pagecount import PageCountError
 from app.core import keys
 from app.core.messages import PageMsg
 from app.core.settings import settings as cfg  # tests swap this module attribute
 
-INLINE_COUNT_BYTES = 2 * 1024**2
 SLACK = 64 * 1024  # multipart framing allowance over the file cap
 MAX_HDR, MAX_HDRS = 8192, 16
 MAGIC = ((b"%PDF", "pdf"), (b"II*\0", "tiff"), (b"MM\0*", "tiff"), (b"\x89PNG", "png"), (b"\xff\xd8\xff", "jpeg"))
@@ -33,39 +30,6 @@ class Job:
 
 def sniff(head: bytes):
     return next((k for m, k in MAGIC if head.startswith(m)), None)
-
-
-def tiff_frames(im, limit: int) -> int:
-    """Count frames by seek(), stopping at limit + 1 so a frame bomb is never walked in full."""
-    n = 1
-    while n <= limit:
-        try:
-            im.seek(n)
-        except EOFError:
-            break
-        n += 1
-    return n
-
-
-def count_pages(path: str, kind: str, limit: int = 100) -> int:
-    """Open lazily and read the page count only; any parse failure is a 422."""
-    try:
-        if kind == "pdf":
-            with pikepdf.open(path, attempt_recovery=False) as pdf:
-                return len(pdf.pages)
-        with Image.open(path) as im:
-            return tiff_frames(im, limit) if kind == "tiff" else 1
-    except Exception as e:
-        raise HTTPException(422, f"unreadable {kind}: {type(e).__name__}") from e
-
-
-async def count_pages_safe(path: str, kind: str, size: int) -> int:
-    if size <= INLINE_COUNT_BYTES:  # fast path: ~1 ms, cheaper than a thread hop
-        return count_pages(path, kind, cfg.max_pages)
-    try:  # attacker-sized file: keep the event loop free, bound the time
-        return await asyncio.wait_for(asyncio.to_thread(count_pages, path, kind, cfg.max_pages), 10)
-    except asyncio.TimeoutError:
-        raise HTTPException(422, "page count timed out") from None
 
 
 class Sink:
@@ -198,7 +162,10 @@ async def ingest(request: Request) -> Job:
             fd = os.open(path, os.O_RDONLY)
             os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
             os.close(fd)
-        total = await count_pages_safe(path, sink.kind, sink.n)
+        try:  # returns or raises only once the child is done with the file (killed and reaped on timeout)
+            total = await request.app.state.counter.count(path, sink.kind, cfg.max_pages)
+        except PageCountError as e:
+            raise HTTPException(422, "page count timed out" if e.args[0] == "timeout" else e.args[0]) from None
         if not 1 <= total <= cfg.max_pages:
             raise HTTPException(422, f"page count {total} outside 1..{cfg.max_pages}")
         await scripts.release(cfg.max_pages - total, nbytes - sink.n)  # keep what the job really uses

@@ -12,7 +12,7 @@ import pytest
 import pytest_asyncio
 from PIL import Image
 
-from app.api import ingest
+from app.api import ingest, pagecount
 from app.api.main import app, setup_groups
 from app.core import keys
 from app.core.scripts import Scripts
@@ -36,9 +36,9 @@ def img_bytes(fmt, frames=1):
 
 
 @pytest_asyncio.fixture
-async def client(r, tmp_path, monkeypatch):
+async def client(r, tmp_path, monkeypatch, counter):
     monkeypatch.setattr(ingest, "cfg", replace(settings, data_dir=str(tmp_path)))
-    app.state.r, app.state.scripts = r, Scripts(r)
+    app.state.r, app.state.scripts, app.state.counter = r, Scripts(r), counter
     await setup_groups(r)
     t = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=t, base_url="http://t") as c:
@@ -215,13 +215,44 @@ async def test_tiff_frame_bomb_422_and_count_stops_early(client, r):
         def seek(self, n):
             Im.seeks += 1
 
-    assert ingest.tiff_frames(Im(), 100) == 101 and Im.seeks == 100
+    assert pagecount.tiff_frames(Im(), 100) == 101 and Im.seeks == 100
 
 
-async def test_large_file_counts_off_loop(client, r, monkeypatch):
-    monkeypatch.setattr(ingest, "INLINE_COUNT_BYTES", 10)
+async def test_huge_object_count_pdf_422(client, r):
+    from tests.test_pagecount import huge_pdf
+    huge_pdf(client.tmp / "h")
+    body = (client.tmp / "h").read_bytes()
+    (client.tmp / "h").unlink()
+    resp = await client.post("/jobs", content=body)
+    assert resp.status_code == 422 and resp.json()["detail"] == "unreadable pdf: too many objects"
+    assert await reserved(r) == 0 and not list(client.tmp.iterdir())
+
+
+async def test_count_timeout_422_releases_after_child_dead(client, r, monkeypatch, tmp_path_factory):
+    c = app.state.counter
+    pid, seen = c.pid, {}
+    fifo = str(tmp_path_factory.mktemp("fifo") / "f")
+    os.mkfifo(fifo)  # opening it for read blocks forever in the real child: a genuine stall
+
+    async def stall(path, kind, max_pages, timeout=10.0):
+        return await type(c).count(c, fifo, "tiff", max_pages, timeout=0.5)
+
+    orig_release = app.state.scripts.release
+
+    async def release(pages, nbytes):
+        try:
+            os.kill(pid, 0)
+            seen["alive"] = True
+        except ProcessLookupError:
+            seen["alive"] = False
+        return await orig_release(pages, nbytes)
+
+    monkeypatch.setattr(c, "count", stall)
+    monkeypatch.setattr(app.state.scripts, "release", release)
     resp = await client.post("/jobs", content=pdf_bytes(3))
-    assert resp.status_code == 202
+    assert resp.status_code == 422 and resp.json()["detail"] == "page count timed out"
+    assert seen == {"alive": False} and c.pid != pid
+    assert await reserved(r) == 0 and not list(client.tmp.iterdir())
 
 
 async def test_winner_commit_fails_then_retry_works(client, r, monkeypatch):

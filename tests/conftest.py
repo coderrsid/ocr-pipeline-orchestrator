@@ -10,3 +10,12 @@ async def r():
     await c.flushdb()
     yield c
     await c.aclose()
+
+
+@pytest_asyncio.fixture
+async def counter():
+    from app.api.pagecount import PageCounter
+    c = PageCounter()
+    await c.start()
+    yield c
+    await c.stop()
