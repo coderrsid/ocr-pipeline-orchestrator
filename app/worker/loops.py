@@ -67,13 +67,13 @@ class ConsumerLoop:
                 body = pages.extract(path, msg.page)  # ~ms, inline (§6)
             except pages.Unreadable as e:
                 log.get().warning("page_unreadable", reason=str(e))
-                await self.scripts.commit(msg, stream, mid, {"reason": f"unreadable: {e}"}, failed=True)
-                return
-            out = await self.call(msg, body)
-            if isinstance(out, Ok):
-                seq = await self.scripts.commit(msg, stream, mid, out.result)
+                seq = await self.give_up(msg, stream, mid, f"unreadable: {e}")
             else:
-                seq = await self.give_up(msg, stream, mid, out.reason)
+                out = await self.call(msg, body)
+                if isinstance(out, Ok):
+                    seq = await self.scripts.commit(msg, stream, mid, out.result)
+                else:
+                    seq = await self.give_up(msg, stream, mid, out.reason)
             if seq >= 0:
                 await self.cleanup_if_done(msg.job, path)
         except asyncio.CancelledError:
@@ -105,7 +105,7 @@ class ConsumerLoop:
             await asyncio.sleep(random.uniform(0, min(2.0, 0.2 * 2 ** attempt)))
 
     async def give_up(self, msg: PageMsg, stream: str, mid: str, reason: str) -> int:
-        # TASK 9 REPLACES: layout → FAILED, VLM → low-confidence fallback on the layout result
+        # layout → FAILED, VLM → low-confidence fallback on the stored layout (§11). TASK 9 wraps the retries.
         if msg.stage == "vlm":
             return await self.scripts.commit(msg, stream, mid, {}, fallback=True)
         return await self.scripts.commit(msg, stream, mid, {"reason": reason}, failed=True)

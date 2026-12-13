@@ -1,6 +1,7 @@
 """Claim-check page extraction (§6): one page out of the spooled file, inline on the event loop (~ms, no threads)."""
 import io
 import warnings
+import zlib
 from collections import OrderedDict
 
 import pikepdf
@@ -40,12 +41,16 @@ def _handle(path):
 def extract(path: str, page: int) -> bytes:
     """Page `page` (1-based) as a single-page PDF, or the image frame re-encoded as PNG.
     Raises Unreadable for deterministic failures; anything else (e.g. EIO) may be transient."""
+    if path is None:
+        raise Unreadable("no spool path")
     try:
         return _extract(path, page)
     except Unreadable:
         raise
-    except (FileNotFoundError, TypeError, IndexError, EOFError, pikepdf.PdfError, UnidentifiedImageError,
-            Image.DecompressionBombError, Image.DecompressionBombWarning) as e:  # TypeError: path is None
+    # decode errors are properties of the bytes: retrying can't help. A missing spool for a job that is
+    # still live won't come back either. Other OSErrors (EIO, EMFILE) may be transient: left to the caller.
+    except (FileNotFoundError, IndexError, EOFError, zlib.error, SyntaxError, ValueError, pikepdf.PdfError,
+            UnidentifiedImageError, Image.DecompressionBombError, Image.DecompressionBombWarning) as e:
         raise Unreadable(f"{type(e).__name__}: {e}") from e
 
 

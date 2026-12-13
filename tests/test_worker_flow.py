@@ -6,6 +6,7 @@ import math
 import os
 import socket
 import time
+import zlib
 from dataclasses import replace
 
 import httpx
@@ -152,6 +153,44 @@ async def test_unreadable_page_commits_failed(r, tmp_path, hi_loop):
     msg, mid = await one_page(r, tmp_path, b"%PDF-1.4 broken xref")
     await lp.handle(keys.Q_LAYOUT_HI, mid, msg.dumps())
     assert await pending(r) == 0 and await r.hget(keys.page("j", 1), "state") == "FAILED"
+    # it was the job's last page: the job is terminal and its spool is gone
+    assert await r.hget(keys.job("j"), "status") == "COMPLETED_DEGRADED"
+    assert not (tmp_path / "j.bin").exists()
+
+
+async def test_unreadable_vlm_page_falls_back(r, tmp_path, hi_loop):
+    lp, _ = hi_loop
+    await make_job(r, "j", 1)
+    (tmp_path / "j.bin").write_bytes(b"%PDF-1.4 broken xref")
+    await r.hset(keys.job("j"), "path", str(tmp_path / "j.bin"))
+    await r.hset(keys.page("j", 1), mapping={"state": "LAYOUT_DONE", "layout": '{"boxes":[1]}'})
+    msg = PageMsg("j", 1, 1, "vlm", 0, "")
+    mid = await deliver(r, keys.Q_VLM, msg)
+    await lp.handle(keys.Q_VLM, mid, msg.dumps())
+    assert await r.hget(keys.page("j", 1), "state") == "FINAL"
+    assert await r.hget(keys.job("j"), "pages_low_conf") == "1" and await r.hget(keys.job("j"), "pages_failed") == "0"
+    assert not (tmp_path / "j.bin").exists()
+
+
+@pytest.mark.parametrize("exc", [zlib.error("bad"), SyntaxError("bad tiff"), ValueError("bad"),
+                                 FileNotFoundError("gone"), IndexError("page")])
+def test_decode_errors_are_unreadable(exc, monkeypatch):
+    def boom(path, page):
+        raise exc
+    monkeypatch.setattr(pages, "_extract", boom)
+    with pytest.raises(pages.Unreadable):
+        pages.extract("/x", 1)
+
+
+def test_transient_oserror_and_missing_path(monkeypatch):
+    def eio(path, page):
+        raise OSError(5, "EIO")
+    monkeypatch.setattr(pages, "_extract", eio)
+    with pytest.raises(OSError) as ei:
+        pages.extract("/x", 1)
+    assert not isinstance(ei.value, pages.Unreadable)  # left pending by the loop, not failed
+    with pytest.raises(pages.Unreadable, match="no spool path"):
+        pages.extract(None, 1)
 
 
 async def test_extract_rejects_pixel_bomb(tmp_path):
