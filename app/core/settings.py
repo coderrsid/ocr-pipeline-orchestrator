@@ -40,6 +40,7 @@ class Settings:
     max_spool_bytes: int = 10 * 1024**3
     max_upload_bytes: int = 200 * 1024**2
     max_pages: int = 100
+    sse_max_streams: int = 512  # concurrent SSE streams per API process (one blocking Redis socket each)
     pagecount_max_waiters: int = 64  # per API process; the 2 s lock wait is the head-of-line bound
 
 

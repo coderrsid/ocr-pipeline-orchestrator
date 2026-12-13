@@ -4,9 +4,13 @@ import redis.asyncio as aioredis
 from redis.exceptions import BusyLoadingError, ConnectionError
 
 
-async def connect(url: str, pool_size: int, warm: int = 0) -> aioredis.Redis:
+async def connect(url: str, pool_size: int, warm: int = 0, wait_s: float | None = None) -> aioredis.Redis:
     """Return a client once Redis answers PING (waits out startup and AOF loading)."""
-    r = aioredis.from_url(url, max_connections=pool_size, decode_responses=True)
+    if wait_s is None:
+        r = aioredis.from_url(url, max_connections=pool_size, decode_responses=True)
+    else:  # exhaustion waits up to wait_s for a free socket instead of raising at once
+        r = aioredis.Redis(connection_pool=aioredis.BlockingConnectionPool.from_url(
+            url, max_connections=pool_size, timeout=wait_s, decode_responses=True))
     while True:
         try:
             await r.ping()

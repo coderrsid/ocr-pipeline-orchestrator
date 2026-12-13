@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 
+from fastapi.responses import JSONResponse
 from fastapi import FastAPI, HTTPException, Request
 from redis.exceptions import ResponseError
 
@@ -24,7 +25,7 @@ async def setup_groups(r):
 @asynccontextmanager
 async def lifespan(app):
     app.state.r = await redisx.connect(settings.redis_url, pool_size=128, warm=64)
-    sse.blocking = await redisx.connect(settings.redis_url, pool_size=256)  # one socket per live stream
+    sse.blocking = await redisx.connect(settings.redis_url, pool_size=settings.sse_max_streams, wait_s=1)  # one socket per live stream
     app.state.scripts = Scripts(app.state.r)
     await setup_groups(app.state.r)
     app.state.counter = PageCounter()
@@ -49,5 +50,7 @@ async def healthz():
 async def create_job(request: Request):
     job = await ingest(request)
     if "text/event-stream" in request.headers.get("accept", ""):
+        if sse.active >= sse.cfg.sse_max_streams:  # job exists; client attaches later via GET /events
+            return JSONResponse({"job_id": job.id}, 202, headers={"Retry-After": "1"})
         return sse.sse_response(sse.event_stream(job.id, 0, job.accepted_event))
     return {"job_id": job.id}

@@ -89,3 +89,69 @@ async def test_result_409_then_200_then_404(client, r):
     assert d["pages"][1]["fallback"] is True and d["pages"][1]["confidence"] == "low"
     await r.delete(keys.job("j"))
     assert (await client.get("/jobs/j/result")).status_code == 404
+
+
+async def test_reconnect_past_end_of_completed_job_closes(client, r):
+    await finish(r)
+    resp = await asyncio.wait_for(client.get("/jobs/j/events", headers={"Last-Event-ID": "5"}), 2)
+    assert resp.status_code == 200 and seqs(resp.text) == []
+    resp = await asyncio.wait_for(client.get("/jobs/j/events", headers={"Last-Event-ID": "4"}), 2)
+    assert seqs(resp.text) == [5]  # the stored job.completed is replayed
+
+
+async def test_post_jobs_sse_first_frame_real_server(r, tmp_path, monkeypatch):
+    """Real uvicorn: first frame is job.accepted (id 0) with no worker running."""
+    import socket
+    import time
+
+    import uvicorn
+    from dataclasses import replace
+
+    from app.api import ingest
+    from app.core.settings import settings
+    from test_ingest import pdf_bytes
+    monkeypatch.setattr(ingest, "cfg", replace(settings, data_dir=str(tmp_path)))
+
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    task = asyncio.create_task(srv.serve())
+    try:
+        while not srv.started:
+            await asyncio.sleep(0.05)
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}") as c:
+            t0 = time.perf_counter()
+            async with c.stream("POST", "/jobs", content=pdf_bytes(2), headers={
+                    "content-type": "application/pdf", "accept": "text/event-stream"}) as resp:
+                assert resp.headers["content-type"].startswith("text/event-stream")
+                frame = ""
+                async for line in resp.aiter_lines():
+                    if line == "" and frame:
+                        break
+                    frame += line + "\n"
+            assert time.perf_counter() - t0 < 0.5
+            assert frame.startswith("id: 0\nevent: job.accepted\ndata: ") and '"total_pages":2' in frame
+    finally:
+        srv.should_exit = True
+        await task
+
+
+async def test_stream_cap_503_and_counter_returns_to_zero(client, r, monkeypatch):
+    from dataclasses import replace
+
+    from app.core.settings import settings
+    monkeypatch.setattr(sse, "active", 0)  # earlier tests abandon generators mid-stream
+    await finish(r)
+    monkeypatch.setattr(sse, "cfg", replace(settings, sse_max_streams=0))
+    resp = await client.get("/jobs/j/events")
+    assert resp.status_code == 503 and resp.headers["retry-after"] == "1"
+    monkeypatch.setattr(sse, "cfg", settings)
+    ok = await client.get("/jobs/j/events")
+    assert ok.status_code == 200, (ok.status_code, ok.text)
+    assert sse.active == 0
+    # client disconnect = generator close
+    await r.hset(keys.job("k"), mapping={"status": "PROCESSING"})
+    gen = sse.event_stream("k", 0, {"event": "job.accepted", "seq": 0})
+    await gen.__anext__()
+    assert sse.active == 1
+    await gen.aclose()
+    assert sse.active == 0

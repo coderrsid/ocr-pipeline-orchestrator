@@ -141,7 +141,7 @@ async def ingest(request: Request) -> Job:
     if not await scripts.admit(cfg.max_pages, nbytes):  # reserved before the body is read
         raise HTTPException(429, "ingest budget full", headers={"Retry-After": "2"})
     held_pages, held_bytes, committed = cfg.max_pages, nbytes, False
-    jid = uuid.uuid4().hex[:12]
+    jid = uuid.uuid4().hex
     path = os.path.join(cfg.data_dir, f"{jid}.bin")
     sink = None
     try:
