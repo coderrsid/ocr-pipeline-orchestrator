@@ -12,7 +12,7 @@ from app.core.messages import PageMsg
 from app.core.redisx import connect
 from app.core.scripts import Scripts
 from app.core.settings import settings
-from app.worker import pages
+from app.worker import pages, recovery
 from app.worker.limiter import GradientLimiter
 from app.worker.breaker import Breaker
 from app.worker.client import Failed, ModelClient, Ok, Outcome, RateLimited
@@ -66,25 +66,33 @@ class ConsumerLoop:
                 except ResponseError as e:
                     if "BUSYGROUP" not in str(e):
                         raise
+            await recovery.drain_own_pending(self)  # resume what this consumer held before a crash (§12.3)
             while True:
-                free = self.limiter.limit - len(self.inflight)  # a shrunk limit just stops reads until tasks drain
-                if free <= 0:
-                    await asyncio.wait(self.inflight, return_when=asyncio.FIRST_COMPLETED)
-                    continue
+                free = await self.free_slots()
                 res = await rr.xreadgroup(keys.GROUP, self.consumer, {s: ">" for s in self.streams},
                                           count=free, block=BLOCK_MS)
                 read_at = time.monotonic()
                 for stream, entries in res or []:
                     for mid, f in entries:
-                        t = asyncio.create_task(self.handle(stream, mid, f.get("m", ""), read_at))
-                        self.inflight.add(t)
-                        t.add_done_callback(self.inflight.discard)
+                        self.spawn(stream, mid, f.get("m", ""), read_at)
         finally:
-            for t in self.inflight:
+            for t in self.inflight:  # their entries stay in our PEL: the restarted run drains them
                 t.cancel()
             await asyncio.gather(*self.inflight, return_exceptions=True)  # let them unwind before sockets close
             await rr.aclose()
-            await self.client.aclose()
+            if asyncio.current_task().cancelling():  # shutdown; a crash keeps the client for the restart
+                await self.client.aclose()
+
+    async def free_slots(self) -> int:
+        """Slots free for new page tasks; waits while there are none. A shrunk limit just stops reads."""
+        while (free := self.limiter.limit - len(self.inflight)) <= 0:
+            await asyncio.wait(self.inflight, return_when=asyncio.FIRST_COMPLETED)
+        return free
+
+    def spawn(self, stream: str, mid: str, raw: str, read_at: float):
+        t = asyncio.create_task(self.handle(stream, mid, raw, read_at))
+        self.inflight.add(t)
+        t.add_done_callback(self.inflight.discard)
 
     async def handle(self, stream: str, mid: str, raw: str, read_at: float | None = None):
         """One page task; it never raises into the loop. Only model outcomes and a deterministic
@@ -199,11 +207,12 @@ class ConsumerLoop:
         await self.scripts.delay(replace(msg, attempt=attempt), stream, mid, now + int(wait_s * 1000))
         return -1
 
-    async def give_up(self, msg: PageMsg, stream: str, mid: str, reason: str) -> int:
+    async def give_up(self, msg: PageMsg, stream: str, mid: str, reason: str, dead: bool = False) -> int:
         # layout → FAILED, VLM → low-confidence fallback on the stored layout result (§11)
+        d = reason if dead else ""  # also record it in q:dead, atomically with the commit
         if msg.stage == "vlm":
-            return await self.scripts.commit(msg, stream, mid, {}, fallback=True)
-        return await self.scripts.commit(msg, stream, mid, {"reason": reason}, failed=True)
+            return await self.scripts.commit(msg, stream, mid, {}, fallback=True, dead=d)
+        return await self.scripts.commit(msg, stream, mid, {"reason": reason}, failed=True, dead=d)
 
     async def cleanup_if_done(self, job: str, path: str | None):
         """Delete the spool once the job is terminal. Admission was already released by the commit script."""

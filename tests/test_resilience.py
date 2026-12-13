@@ -164,7 +164,8 @@ async def test_move_due_dead_letters_bad_members(r):
     assert await s.move_due() == 4 and await r.zcard(keys.Q_DELAY) == 0
     assert await r.xlen(keys.Q_VLM) == 1
     dead = await r.xrange(keys.Q_DEAD)
-    assert sorted(f["m"] for _, f in dead) == sorted(bad) and all(f["reason"] == "bad delay member" for _, f in dead)
+    assert sorted(f["msg"] for _, f in dead) == sorted(['{"oops"', "{}", "[1]"])
+    assert all(f["reason"] == "bad delay member" and f["msg_id"] == "" for _, f in dead)
 
 
 # ---- 429 handling (loop unit) ----

@@ -1,12 +1,16 @@
 -- Atomic page commit (§12.2): state CAS, result, ack, next-stage enqueue, client event, watermark,
 -- completion. Result, ack, next work and the event can never disagree.
--- KEYS: 1 page  2 job  3 seq  4 ev  5 source stream  6 q:vlm  7 reserved pages  8 reserved bytes
+-- KEYS: 1 page  2 job  3 seq  4 ev  5 source stream  6 q:vlm  7 reserved pages  8 reserved bytes  9 q:dead
 -- ARGV: 1 stage(layout|vlm)  2 msg id  3 result json  4 next msg json  5 page  6 total
---       7 mode(ok|fallback|failed)  8 ttl s  9 job id  10 trace id
+--       7 mode(ok|fallback|failed)  8 ttl s  9 job id  10 trace id  11 dead-letter reason ('' = none)
+--       12 this msg json (when dead-lettering)
 -- Returns the page event's seq (job.completed, if emitted, is seq+1), or -1 for a stale/duplicate commit.
 local stage, mode, page, total = ARGV[1], ARGV[7], tonumber(ARGV[5]), tonumber(ARGV[6])
 local cur = redis.call('HGET', KEYS[1], 'state')
-redis.call('XACKDEL', KEYS[5], 'workers', 'IDS', 1, ARGV[2])
+local acked = redis.call('XACKDEL', KEYS[5], 'workers', 'IDS', 1, ARGV[2])
+if ARGV[11] ~= '' and acked[1] ~= -1 then  -- only the holder that acked it records it: no duplicates
+  redis.call('XADD', KEYS[9], '*', 'stream', KEYS[5], 'msg', ARGV[12], 'reason', ARGV[11], 'msg_id', ARGV[2])
+end
 if cur ~= (stage == 'layout' and 'PENDING' or 'LAYOUT_DONE') then return -1 end
 
 local new, field, ev, result, stored = 'FINAL', 'vlm', 'page.final', ARGV[3], ARGV[3]

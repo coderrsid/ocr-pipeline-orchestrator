@@ -6,6 +6,7 @@ from app.core.scripts import Scripts
 from app.core.settings import settings
 from app.worker.limiter import GradientLimiter
 from app.worker.loops import ConsumerLoop, mover
+from app.worker.recovery import janitor, supervise
 
 
 async def build(redis_url: str = settings.redis_url):
@@ -23,7 +24,10 @@ async def main():
     log.bind(worker=settings.worker)
     loops, _ = await build()
     log.get().info("worker_ready")
-    await asyncio.gather(mover(loops[0].scripts), *(l.run() for l in loops))
+    tasks = [supervise("mover", lambda: mover(loops[0].scripts))]
+    for i, l in enumerate(loops):  # one janitor per loop (its streams, its slots); one spool sweep per worker
+        tasks += [supervise(l.name, l.run), supervise(f"janitor-{l.name}", lambda l=l, i=i: janitor(l, spool=i == 0))]
+    await asyncio.gather(*tasks)
 
 
 if __name__ == "__main__":

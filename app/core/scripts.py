@@ -46,17 +46,22 @@ class Scripts:
             await self._admit("release", pages, nbytes)
 
     async def commit(self, msg: PageMsg, stream: str, msg_id: str, result: dict, *,
-                     fallback: bool = False, failed: bool = False) -> int:
-        """Atomic stage commit (lua/commit.lua). Returns the page event's seq, or -1 if stale (still acked)."""
+                     fallback: bool = False, failed: bool = False, dead: str = "") -> int:
+        """Atomic stage commit (lua/commit.lua). Returns the page event's seq, or -1 if stale (still acked).
+        `dead` = a reason: also record the message in q:dead (if this call is the one that acked it)."""
         if fallback and msg.stage != "vlm":
             raise ValueError("fallback only finalises a VLM stage")
         nxt = replace(msg, stage="vlm", attempt=0, first_deferred_ms=None).dumps() if msg.stage == "layout" else ""
         mode = "failed" if failed else "fallback" if fallback else "ok"
         return int(await self.s["commit"](
             keys=[keys.page(msg.job, msg.page), keys.job(msg.job), keys.seq(msg.job), keys.ev(msg.job),
-                  stream, keys.Q_VLM, keys.RESERVED_PAGES, keys.RESERVED_BYTES],
+                  stream, keys.Q_VLM, keys.RESERVED_PAGES, keys.RESERVED_BYTES, keys.Q_DEAD],
             args=[msg.stage, msg_id, json.dumps(result, separators=(",", ":"), allow_nan=False), nxt, msg.page, msg.total,
-                  mode, self.cfg.retention_s, msg.job, msg.trace]))
+                  mode, self.cfg.retention_s, msg.job, msg.trace, dead, msg.dumps() if dead else ""]))
+
+    async def dead(self, stream: str, msg_id: str, raw: str, reason: str) -> bool:
+        """Dead-letter an entry that isn't a valid PageMsg (lua/dead.lua): ack+delete it and record it."""
+        return bool(await self.s["dead"](keys=[stream, keys.Q_DEAD], args=[msg_id, raw, reason]))
 
     async def delay(self, msg: PageMsg, stream: str, msg_id: str, due_ms: int) -> None:
         """Atomic park (lua/delay.lua): XACKDEL + ZADD q:delay at `due_ms` (Redis TIME ms) + persist attempt."""

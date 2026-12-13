@@ -13,7 +13,10 @@ for _, m in ipairs(due) do
   end
   if not added then
     redis.log(redis.LOG_WARNING, 'q:delay member dead-lettered: ' .. string.sub(m, 1, 200))
-    redis.call('XADD', KEYS[2], '*', 'm', m, 'reason', 'bad delay member')
+    local fromd = ok and type(d) == 'table'
+    local st = fromd and type(d.stream) == 'string' and d.stream or ''
+    local msg = fromd and type(d.msg) == 'string' and d.msg or m
+    redis.call('XADD', KEYS[2], '*', 'stream', st, 'msg', msg, 'reason', 'bad delay member', 'msg_id', '')
   end
   redis.call('ZREM', KEYS[1], m)
 end
