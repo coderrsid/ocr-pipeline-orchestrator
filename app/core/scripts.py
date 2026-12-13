@@ -29,3 +29,15 @@ class Scripts:
 
     async def rate(self, ep: str) -> float:
         return float(await self._bucket(ep, "rate"))
+
+    def _admit(self, op, pages, nbytes):
+        c = self.cfg
+        return self.s["admit"](keys=[keys.RESERVED_PAGES, keys.RESERVED_BYTES],
+                               args=[op, pages, nbytes, c.max_active_pages, c.max_spool_bytes])
+
+    async def admit(self, pages: int, nbytes: int) -> bool:
+        return bool(await self._admit("admit", pages, nbytes))
+
+    async def release(self, pages: int, nbytes: int) -> None:
+        if pages or nbytes:
+            await self._admit("release", pages, nbytes)
