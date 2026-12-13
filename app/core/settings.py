@@ -19,6 +19,8 @@ class Settings:
     layout_reserve: int = 50
     vlm_max_rps: float = 9.5
     vlm_cap: int = 10
+    vlm_reserve: int = 0
+    bucket_recover_s: float = 5.0  # time to climb from ~0 back to max_rps after a 429
     # per-attempt timeouts (s) and attempts
     layout_timeout_s: float = 1.0
     vlm_timeout_s: float = 6.0
