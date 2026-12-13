@@ -125,6 +125,14 @@ class Rejected(Exception):
     pass
 
 
+def check_image(im):
+    from app.worker import pages  # pikepdf + Pillow only; sets the bomb-warning filter as a side effect
+    try:
+        pages.check_image(im)
+    except pages.Unreadable as e:
+        raise Rejected(str(e)) from None
+
+
 def tiff_frames(im, limit: int) -> int:
     """Count frames by seek(), stopping at limit + 1 so a frame bomb is never walked in full."""
     n = 1
@@ -133,6 +141,7 @@ def tiff_frames(im, limit: int) -> int:
             im.seek(n)
         except EOFError:
             break
+        check_image(im)
         n += 1
     return n
 
@@ -147,6 +156,7 @@ def count_pages(path: str, kind: str, limit: int) -> int:
                 raise Rejected("too many objects")
             return len(pdf.pages)
     with Image.open(path) as im:
+        check_image(im)  # same pixel budget the worker enforces: refuse a bomb at upload, not mid-job
         return tiff_frames(im, limit) if kind == "tiff" else 1
 
 
@@ -155,6 +165,7 @@ def serve():
 
     import pikepdf  # noqa: F401  warm before "ready" so the first count isn't charged the import
     from PIL import Image  # noqa: F401
+    from app.worker import pages  # noqa: F401  pixel cap + DecompressionBombWarning-as-error
     resource.setrlimit(resource.RLIMIT_AS, (AS_BYTES, AS_BYTES))
     tiny = io.BytesIO()  # self-test under the limits: an RLIMIT_AS too low fails here, at startup, not per upload
     with pikepdf.new() as p:

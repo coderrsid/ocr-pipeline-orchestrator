@@ -18,3 +18,4 @@ packages = []
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+filterwarnings = ["error::PIL.Image.DecompressionBombWarning"]  # as in production (app/worker/pages.py)

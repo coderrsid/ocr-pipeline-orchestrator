@@ -110,10 +110,15 @@ async def test_post_jobs_sse_first_frame_real_server(r, tmp_path, monkeypatch):
     import uvicorn
     from dataclasses import replace
 
-    from app.api import ingest
+    from app.api import ingest, main
     from app.core.settings import settings
     from test_ingest import pdf_bytes
     monkeypatch.setattr(ingest, "cfg", replace(settings, data_dir=str(tmp_path)))
+    # the real lifespan runs: point it at the test DB, and put back the module state it replaces
+    monkeypatch.setattr(main, "settings", replace(settings, redis_url=settings.redis_url.rsplit("/", 1)[0] + "/1"))
+    monkeypatch.setattr(sse, "blocking", sse.blocking)
+    for k in ("r", "scripts", "counter"):
+        monkeypatch.setattr(app.state, k, getattr(app.state, k, None), raising=False)
 
     s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
     srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))

@@ -212,6 +212,8 @@ async def test_tiff_frame_bomb_422_and_count_stops_early(client, r):
     class Im:
         seeks = 0
 
+        size, getbands = (8, 8), lambda self: ("L",)
+
         def seek(self, n):
             Im.seeks += 1
 
@@ -306,3 +308,15 @@ async def test_loser_arrives_mid_commit(client, r, monkeypatch):
     assert [k async for k in r.scan_iter("job:*")] == [keys.job(jid)]
     assert await r.xlen(keys.Q_LAYOUT_HI) == 1
     assert [p.name for p in client.tmp.iterdir()] == [f"{jid}.bin"] and await reserved(r) == 3
+
+
+def big_png(w=8000, h=7000):
+    b = io.BytesIO()
+    Image.new("L", (w, h)).save(b, "PNG")  # 56 MP of zeros: compresses to ~50 KB
+    return b.getvalue()
+
+
+async def test_pixel_bomb_png_422(client, r):
+    resp = await client.post("/jobs", content=big_png())
+    assert resp.status_code == 422 and resp.json()["detail"].startswith("unreadable png")
+    assert await reserved(r) == 0

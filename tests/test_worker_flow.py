@@ -4,70 +4,169 @@ import io
 import json
 import math
 import os
+import socket
+import time
 from dataclasses import replace
 
 import httpx
 import pikepdf
 import pytest
 import pytest_asyncio
+import uvicorn
 from PIL import Image
 
 from app.api import ingest, sse
 from app.api.main import app, setup_groups
+from app.core import keys
 from app.core.messages import PageMsg
 from app.core.scripts import Scripts
 from app.core.settings import settings
 from app.worker import client as wc, main as wmain, pages
-from test_ingest import img_bytes, pdf_bytes
+from test_commit import deliver, make_job
+from test_ingest import big_png, img_bytes, pdf_bytes
 
 DB1 = settings.redis_url.rsplit("/", 1)[0] + "/1"
 
 
 @pytest_asyncio.fixture
 async def stack(r, tmp_path, monkeypatch, counter):
-    """In-process API (db 1, tmp spool dir) + in-process worker loops whose lifetime the test owns."""
+    """Real uvicorn API (db 1, tmp spool dir, no lifespan) + in-process worker loops the test owns."""
     monkeypatch.setattr(ingest, "cfg", replace(settings, data_dir=str(tmp_path)))
     monkeypatch.setattr(sse, "blocking", r)
     app.state.r, app.state.scripts, app.state.counter = r, Scripts(r), counter
     await setup_groups(r)
     loops, wr = await wmain.build(DB1)
     tasks = [asyncio.create_task(l.run()) for l in loops]
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", timeout=60) as c:
+    sock = socket.socket(); sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]; sock.close()
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="off"))
+    tasks.append(asyncio.create_task(srv.serve()))
+    while not srv.started:
+        await asyncio.sleep(0.02)
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=60) as c:
         c.tmp, c.loops = tmp_path, loops
         yield c
+    srv.should_exit = True
+    await tasks.pop()
     for t in tasks:
         t.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
     await wr.aclose()
 
 
-def parse(body):
-    out = []
-    for block in body.strip().split("\n\n"):
-        f = dict(l.split(": ", 1) for l in block.splitlines() if not l.startswith(":"))
-        if "data" in f:
-            out.append(json.loads(f["data"]))
-    return out
+async def sse_post(stack, content):
+    evs = []  # (seconds since POST, event)
+    t0 = time.perf_counter()
+    async with stack.stream("POST", "/jobs", content=content, headers={
+            "content-type": "application/pdf", "accept": "text/event-stream"}) as resp:
+        assert resp.status_code == 200  # SSE response (plain POST is 202)
+        async for line in resp.aiter_lines():
+            if line.startswith("data: "):
+                evs.append((time.perf_counter() - t0, json.loads(line[6:])))
+    return evs
 
 
 async def test_job_completes_end_to_end(stack, r):
-    resp = await asyncio.wait_for(stack.post(
-        "/jobs", content=pdf_bytes(5),
-        headers={"content-type": "application/pdf", "accept": "text/event-stream"}), 60)
-    assert resp.status_code == 200  # SSE response (plain POST is 202)
-    evs = parse(resp.text)
-    names = [e["event"] for e in evs]
+    evs = await sse_post(stack, pdf_bytes(5))
+    names = [e["event"] for _, e in evs]
     assert names[0] == "job.accepted" and names[-1] == "job.completed"
-    lay = [e for e in evs if e["event"] == "page.layout"]
-    fin = [e for e in evs if e["event"] == "page.final"]
-    assert sorted(e["page"] for e in lay) == [1, 2, 3, 4, 5]
+    lay = [(t, e) for t, e in evs if e["event"] == "page.layout"]
+    fin = [e for _, e in evs if e["event"] == "page.final"]
+    assert sorted(e["page"] for _, e in lay) == [1, 2, 3, 4, 5]
     assert sorted(e["page"] for e in fin) == [1, 2, 3, 4, 5]
-    assert lay[0]["page"] == 1  # the priority lane puts page 1's layout ahead of every other page
-    assert all(e["result"] for e in lay + fin)
-    jid = evs[0]["job_id"]
+    assert all(e["result"] for _, e in lay) and all(e["result"] for e in fin)
+    # Q4: page 1's first result lands < 200 ms after job.accepted (MOCK_FAST). Its rank among this job's
+    # pages is a race when nothing is contended; test_page1_jumps_contended_bucket covers the priority lane.
+    t1 = next(t for t, e in lay if e["page"] == 1)
+    assert t1 - evs[0][0] < 0.2, t1 - evs[0][0]
+    jid = evs[0][1]["job_id"]
     assert await r.hget(f"job:{jid}", "status") == "COMPLETED"
     assert not os.path.exists(stack.tmp / f"{jid}.bin")  # spool removed once the job finished
     assert int(await r.get("ingest:reserved_pages") or 0) == 0
+
+
+async def test_page1_jumps_contended_bucket(stack, r):
+    """§9.2 under burst: with the shared layout bucket drained, ordinary pages must wait for the 50-token
+    reserve to refill (~0.5 s) while page 1 (priority, no reserve) needs one token (~10 ms)."""
+    sec, us = await r.time()
+    await r.hset("rl:layout", mapping={"tokens": 0, "ts": sec + us / 1e6, "rate": 95, "dec_ts": 0,
+                                       "inc_ts": sec + us / 1e6})
+    evs = await sse_post(stack, pdf_bytes(5))
+    lay = [(t, e) for t, e in evs if e["event"] == "page.layout"]
+    assert lay[0][1]["page"] == 1 and lay[0][0] - evs[0][0] < 0.2
+    assert lay[1][0] - lay[0][0] > 0.2  # the ordinary pages really were held back by the reserve
+
+
+async def one_page(r, tmp_path, content=None):
+    """A 1-page job with a spooled file and its layout message delivered (pending) to the hi stream."""
+    await make_job(r, "j", 1)
+    path = tmp_path / "j.bin"
+    path.write_bytes(content or pdf_bytes(1))
+    await r.hset(keys.job("j"), "path", str(path))
+    for q in (keys.Q_LAYOUT_HI,):
+        await r.xgroup_create(q, keys.GROUP, id="0", mkstream=True)
+    msg = PageMsg("j", 1, 1, "layout", 0, "")
+    return msg, await deliver(r, keys.Q_LAYOUT_HI, msg)
+
+
+@pytest_asyncio.fixture
+async def hi_loop(monkeypatch):
+    loops, wr = await wmain.build(DB1)
+    lp = loops[0]
+
+    async def ok(ep, msg, body):
+        return wc.Ok({"boxes": []})
+    monkeypatch.setattr(lp.client, "call", ok)
+    yield lp, wr
+    await lp.client.aclose()
+    await wr.aclose()
+
+
+async def pending(r):
+    return (await r.xpending(keys.Q_LAYOUT_HI, keys.GROUP))["pending"]
+
+
+async def test_commit_error_leaves_entry_pending(r, tmp_path, hi_loop, monkeypatch):
+    lp, _ = hi_loop
+    msg, mid = await one_page(r, tmp_path)
+
+    async def boom(*a, **k):
+        raise ConnectionError("redis blip")
+    monkeypatch.setattr(lp.scripts, "commit", boom)
+    await lp.handle(keys.Q_LAYOUT_HI, mid, msg.dumps())
+    assert await pending(r) == 1 and await r.hget(keys.page("j", 1), "state") == "PENDING"
+
+
+async def test_transient_hget_error_leaves_entry_pending(r, tmp_path, hi_loop, monkeypatch):
+    lp, wr = hi_loop
+    msg, mid = await one_page(r, tmp_path)
+
+    async def boom(*a, **k):
+        raise TimeoutError("pool wait")
+    monkeypatch.setattr(wr, "hget", boom)
+    await lp.handle(keys.Q_LAYOUT_HI, mid, msg.dumps())
+    assert await pending(r) == 1 and await r.hget(keys.page("j", 1), "state") == "PENDING"
+
+
+async def test_unreadable_page_commits_failed(r, tmp_path, hi_loop):
+    lp, _ = hi_loop
+    msg, mid = await one_page(r, tmp_path, b"%PDF-1.4 broken xref")
+    await lp.handle(keys.Q_LAYOUT_HI, mid, msg.dumps())
+    assert await pending(r) == 0 and await r.hget(keys.page("j", 1), "state") == "FAILED"
+
+
+async def test_extract_rejects_pixel_bomb(tmp_path):
+    src = tmp_path / "bomb.bin"
+    src.write_bytes(big_png())
+    with pytest.raises(pages.Unreadable):
+        pages.extract(str(src), 1)
+
+
+async def test_extract_rejects_over_decode_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(pages, "DECODE_BUDGET", 8 * 8 * 3 - 1)
+    src = tmp_path / "rgb.bin"
+    src.write_bytes(img_bytes("PNG"))  # 8x8 RGB = 192 bytes decoded
+    with pytest.raises(pages.Unreadable, match="pixel budget"):
+        pages.extract(str(src), 1)
 
 
 async def test_extract_pdf_page_bytes_valid(tmp_path):

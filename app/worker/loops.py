@@ -1,6 +1,5 @@
 """Consumer loops (§9, §10): the XREADGROUP COUNT is the backpressure — never read more than free slots."""
 import asyncio
-import contextlib
 import os
 import random
 from dataclasses import replace
@@ -19,34 +18,9 @@ BLOCK_MS = 2000  # < socket timeout, so a blocked read never looks dead (§12.3)
 MAX_429_WAIT_S = 2.0
 
 
-class HiGate:
-    """§9.2 at the last in-process gate: while a page-1 layout call is in flight in this worker, ordinary
-    layout pages wait (bounded, so a stuck page 1 can't stall them) before taking a token."""
-
-    def __init__(self, max_wait_s: float = 0.1):
-        self.n, self.max_wait_s, self.idle = 0, max_wait_s, asyncio.Event()
-        self.idle.set()
-
-    def enter(self):
-        self.n += 1
-        self.idle.clear()
-
-    def leave(self):
-        self.n -= 1
-        if not self.n:
-            self.idle.set()
-
-    async def wait(self):
-        if not self.idle.is_set():
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self.idle.wait(), self.max_wait_s)
-
-
 class ConsumerLoop:
     def __init__(self, name: str, ep: str, streams: list[str], slots: int, priority: bool, *,
-                 r, scripts: Scripts, redis_url: str = settings.redis_url, client: ModelClient | None = None,
-                 gate: HiGate | None = None):
-        self.gate = gate
+                 r, scripts: Scripts, redis_url: str = settings.redis_url, client: ModelClient | None = None):
         self.name, self.ep, self.streams, self.slots, self.priority = name, ep, streams, slots, priority
         self.r, self.scripts, self.redis_url = r, scripts, redis_url
         self.client = client or ModelClient(settings.mock_url, slots)
@@ -77,25 +51,25 @@ class ConsumerLoop:
         finally:
             for t in self.inflight:
                 t.cancel()
+            await asyncio.gather(*self.inflight, return_exceptions=True)  # let them unwind before sockets close
             await rr.aclose()
             await self.client.aclose()
 
     async def handle(self, stream: str, mid: str, raw: str):
-        """One page task. Any exception becomes a page-level failure; the loop never sees it."""
-        msg, gated = None, self.priority and self.gate is not None
-        if gated:
-            self.gate.enter()  # before any await, so ordinary tasks woken by the same enqueue see it
+        """One page task; it never raises into the loop. Only model outcomes and a deterministic
+        extraction failure give a page up. Anything else (Redis blip, pool wait, commit error) leaves the
+        entry PENDING for the janitor to reclaim and, after 5 reclaims, dead-letter (§12.3)."""
         try:
             msg = PageMsg.loads(raw)
             log.bind(job_id=msg.job, page=msg.page, stage=msg.stage, attempt=msg.attempt, worker=settings.worker)
             path = await self.r.hget(keys.job(msg.job), "path")
-            body = pages.extract(path, msg.page)  # ~ms, inline (§6)
             try:
-                out = await self.call(msg, body)
-            finally:
-                if gated:
-                    gated = False
-                    self.gate.leave()
+                body = pages.extract(path, msg.page)  # ~ms, inline (§6)
+            except pages.Unreadable as e:
+                log.get().warning("page_unreadable", reason=str(e))
+                await self.scripts.commit(msg, stream, mid, {"reason": f"unreadable: {e}"}, failed=True)
+                return
+            out = await self.call(msg, body)
             if isinstance(out, Ok):
                 seq = await self.scripts.commit(msg, stream, mid, out.result)
             else:
@@ -105,19 +79,9 @@ class ConsumerLoop:
         except asyncio.CancelledError:
             raise
         except Exception:
-            log.get().exception("page_task_error", stream=stream, msg_id=mid)
-            if msg is not None:
-                try:
-                    await self.give_up(msg, stream, mid, "exception")
-                except Exception:  # Redis unreachable: the entry stays pending for recovery (Task 10)
-                    log.get().exception("page_fail_commit_error", stream=stream, msg_id=mid)
-        finally:
-            if gated:
-                self.gate.leave()
+            log.get().exception("page_task_error_left_pending", stream=stream, msg_id=mid, raw=raw[:512])
 
     async def take(self):
-        if self.gate is not None and not self.priority:
-            await self.gate.wait()
         while wait_ms := await self.scripts.take(self.ep, priority=self.priority):
             await asyncio.sleep(wait_ms / 1000 + random.random() * 0.01)  # jitter: no thundering herd
 
