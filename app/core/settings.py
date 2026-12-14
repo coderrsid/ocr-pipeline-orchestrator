@@ -46,6 +46,7 @@ class Settings:
     # recovery
     janitor_idle_s: float = 30.0
     dead_letter_reclaims: int = 5
+    spool_orphan_age_s: float = 900.0  # a spool with no job hash is swept only after this (stalled upload)
     retention_s: int = 3600  # job/page/seq/ev keys expire this long after job.completed (§12.3)
     # admission / limits
     max_active_pages: int = 5000

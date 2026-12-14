@@ -8,10 +8,11 @@
 local stage, mode, page, total = ARGV[1], ARGV[7], tonumber(ARGV[5]), tonumber(ARGV[6])
 local cur = redis.call('HGET', KEYS[1], 'state')
 local acked = redis.call('XACKDEL', KEYS[5], 'workers', 'IDS', 1, ARGV[2])
-if ARGV[11] ~= '' and acked[1] ~= -1 then  -- only the holder that acked it records it: no duplicates
+if cur ~= (stage == 'layout' and 'PENDING' or 'LAYOUT_DONE') then return -1 end
+-- recorded only by the commit that both acked the entry and moved the page: no duplicate or stale record
+if ARGV[11] ~= '' and acked[1] ~= -1 then
   redis.call('XADD', KEYS[9], '*', 'stream', KEYS[5], 'msg', ARGV[12], 'reason', ARGV[11], 'msg_id', ARGV[2])
 end
-if cur ~= (stage == 'layout' and 'PENDING' or 'LAYOUT_DONE') then return -1 end
 
 local new, field, ev, result, stored = 'FINAL', 'vlm', 'page.final', ARGV[3], ARGV[3]
 if mode == 'failed' then

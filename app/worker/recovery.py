@@ -2,6 +2,7 @@
 `dead_letter_reclaims`, spool sweep, and supervision so one crashed loop never stops the worker."""
 import asyncio
 import os
+import random
 import time
 
 from app.core import keys, log
@@ -16,7 +17,7 @@ async def _dispatch(loop, stream: str, entries: list) -> int:
     gone = [mid for mid, f in entries if not f]  # deleted elsewhere (XACKDEL) but still in our PEL
     if gone:
         await loop.r.xack(stream, keys.GROUP, *gone)
-    live = [(mid, f) for mid, f in entries if f]
+    live = [(mid, f) for mid, f in entries if f and (stream, mid) not in loop.inflight_ids]  # already running here
     if not live:
         return 0
     async with loop.r.pipeline(transaction=False) as p:
@@ -28,8 +29,7 @@ async def _dispatch(loop, stream: str, entries: list) -> int:
         if c > settings.dead_letter_reclaims:
             await dead_letter(loop, stream, mid, f.get("m", ""), f"poison: delivered {c} times")
         else:
-            loop.spawn(stream, mid, f.get("m", ""), time.monotonic())
-            n += 1
+            n += loop.spawn(stream, mid, f.get("m", ""), time.monotonic())
     return n
 
 
@@ -60,6 +60,7 @@ async def drain_own_pending(loop) -> int:
             last = entries[-1][0]
             n += await _dispatch(loop, s, entries)
     log.get().info("own_pel_drained", loop=loop.name, consumer=loop.consumer, recovered=n)
+    loop.drained.set()
     return n
 
 
@@ -81,19 +82,27 @@ async def reclaim(loop, idle_ms: int) -> int:
     return n
 
 
-async def sweep_spool(r, data_dir: str, max_age_s: float = 60, limit: int = 100) -> int:
-    """Best effort: delete spooled `<job>.bin` files whose job is finished or gone (a crash between the
-    final commit and the delete). Old enough only, so an upload still being written is never touched."""
-    now = time.time()
+async def sweep_spool(r, data_dir: str, max_age_s: float = 60, limit: int = 100,
+                      orphan_age_s: float = settings.spool_orphan_age_s) -> int:
+    """Best effort: delete spooled `<job>.bin` files whose job is finished (> max_age_s old) or has no job
+    hash (> orphan_age_s old: long, so a stalled upload that has no hash yet is never touched)."""
+    now, old = time.time(), []
     with os.scandir(data_dir) as it:
-        old = [e.path for e in it if e.name.endswith(".bin") and e.is_file() and now - e.stat().st_mtime > max_age_s]
+        for e in it:
+            try:
+                if e.name.endswith(".bin") and e.is_file() and (age := now - e.stat().st_mtime) > max_age_s:
+                    old.append((e.path, age))
+            except OSError:  # deleted under us
+                pass
+    if len(old) > limit:  # random, so long-running live jobs can't starve the rest
+        old = random.sample(old, limit)
     async with r.pipeline(transaction=False) as p:
-        for path in old:
+        for path, _ in old:
             p.hget(keys.job(os.path.basename(path)[:-4]), "status")
         statuses = await p.execute()
     n = 0
-    for path, st in zip(old, statuses):
-        if n < limit and (st is None or st.startswith("COMPLETED")):
+    for (path, age), st in zip(old, statuses):
+        if (st or "").startswith("COMPLETED") or (st is None and age > orphan_age_s):
             pages.forget(path)
             try:
                 os.remove(path)
@@ -108,14 +117,17 @@ async def sweep_spool(r, data_dir: str, max_age_s: float = 60, limit: int = 100)
 async def janitor(loop, idle_ms: int = int(settings.janitor_idle_s * 1000), every_s: float = 10,
                   spool: bool = False):
     while True:
-        await asyncio.sleep(every_s)  # first: run() creates the groups, and drains our own PEL itself
+        await asyncio.sleep(every_s)
+        await loop.drained.wait()  # run() creates the groups and drains our own PEL first
         await reclaim(loop, idle_ms)
         if spool:
             await sweep_spool(loop.r, settings.data_dir)
 
 
-async def supervise(name: str, factory, backoff_s: float = 1.0):
-    """Run `factory()` forever: log and restart it after `backoff_s` on any exception or return."""
+async def supervise(name: str, factory, backoff_s: float = 1.0, log_every_s: float = 10.0):
+    """Run `factory()` forever: restart it after `backoff_s` on any exception or return. Tracebacks are
+    logged at most once per `log_every_s`, with the count of crashes suppressed since."""
+    last, suppressed = -log_every_s, 0
     while True:
         try:
             await factory()
@@ -123,5 +135,10 @@ async def supervise(name: str, factory, backoff_s: float = 1.0):
         except asyncio.CancelledError:
             raise
         except Exception:
-            log.get().exception("task_crashed", task=name)
+            if time.monotonic() - last >= log_every_s:
+                last = time.monotonic()
+                log.get().exception("task_crashed", task=name, suppressed=suppressed)
+                suppressed = 0
+            else:
+                suppressed += 1
         await asyncio.sleep(backoff_s)

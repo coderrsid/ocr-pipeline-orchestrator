@@ -5,7 +5,7 @@ import random
 import time
 from dataclasses import replace
 
-from redis.exceptions import ResponseError
+from redis.exceptions import ConnectionError as RedisConnectionError, ResponseError, TimeoutError as RedisTimeoutError
 
 from app.core import keys, log
 from app.core.messages import PageMsg
@@ -28,6 +28,7 @@ class BreakerOpen:
 BREAKER_OPEN = BreakerOpen()
 OVER_BUDGET = RateLimited(0.0)  # the slot budget ran out: park like a 429 streak, no attempt spent
 MOVE_BATCH = 100
+READ_RETRY_S = 1.0  # backoff after a failed XREADGROUP; in-flight pages keep running
 
 
 async def mover(scripts: Scripts):
@@ -55,10 +56,14 @@ class ConsumerLoop:
         self.client = client or ModelClient(settings.mock_url, limiter.max)
         self.consumer = f"{settings.worker}-{name}"
         self.inflight: set[asyncio.Task] = set()
+        self.inflight_ids: set[tuple[str, str]] = set()  # (stream, id): never two tasks for one message
+        self.drained = asyncio.Event()  # set once run() has drained its own PEL; the janitor waits for it
         self.breaker = Breaker(settings.breaker_window, settings.breaker_fail_ratio, settings.breaker_open_s)
 
     async def run(self):
         rr = await connect(self.redis_url, pool_size=1)  # dedicated socket: a blocked read holds it for 2 s
+        self.drained.clear()
+        last_err = 0.0
         try:
             for s in self.streams:
                 try:
@@ -69,8 +74,16 @@ class ConsumerLoop:
             await recovery.drain_own_pending(self)  # resume what this consumer held before a crash (§12.3)
             while True:
                 free = await self.free_slots()
-                res = await rr.xreadgroup(keys.GROUP, self.consumer, {s: ">" for s in self.streams},
-                                          count=free, block=BLOCK_MS)
+                try:
+                    res = await rr.xreadgroup(keys.GROUP, self.consumer, {s: ">" for s in self.streams},
+                                              count=free, block=BLOCK_MS)
+                except (RedisConnectionError, RedisTimeoutError, OSError):
+                    # a blip must not crash the loop: that would cancel live calls and inflate delivery counts
+                    if time.monotonic() - last_err >= 10:
+                        last_err = time.monotonic()
+                        log.get().exception("read_error", loop=self.name)
+                    await asyncio.sleep(READ_RETRY_S)
+                    continue
                 read_at = time.monotonic()
                 for stream, entries in res or []:
                     for mid, f in entries:
@@ -89,10 +102,16 @@ class ConsumerLoop:
             await asyncio.wait(self.inflight, return_when=asyncio.FIRST_COMPLETED)
         return free
 
-    def spawn(self, stream: str, mid: str, raw: str, read_at: float):
+    def spawn(self, stream: str, mid: str, raw: str, read_at: float) -> bool:
+        """Start a page task, unless one is already running for this message (an own-PEL reclaim)."""
+        key = (stream, mid)
+        if key in self.inflight_ids:
+            return False
         t = asyncio.create_task(self.handle(stream, mid, raw, read_at))
         self.inflight.add(t)
-        t.add_done_callback(self.inflight.discard)
+        self.inflight_ids.add(key)
+        t.add_done_callback(lambda t: (self.inflight.discard(t), self.inflight_ids.discard(key)))
+        return True
 
     async def handle(self, stream: str, mid: str, raw: str, read_at: float | None = None):
         """One page task; it never raises into the loop. Only model outcomes and a deterministic

@@ -167,6 +167,58 @@ async def test_move_due_dead_letter_fields_normalised(r):
                    {"stream": "not-a-stream", "msg": "{}", "reason": "bad delay member", "msg_id": ""}]
 
 
+async def test_stale_dead_letter_leaves_no_record(r, tmp_path, hi_loop):
+    """Dead-lettering a message whose page is already past that stage acks it but records nothing."""
+    lp, _ = hi_loop
+    msg, mid = await one_page(r, tmp_path)
+    await r.hset(keys.page("j", 1), "state", "FINAL")
+    assert await lp.give_up(msg, keys.Q_LAYOUT_HI, mid, "poison", dead=True) == -1
+    assert await dead(r) == [] and await pending(r) == 0
+
+
+# ---- no duplicate dispatch inside one process ----
+
+async def test_entry_in_drain_and_janitor_dispatched_once(r, tmp_path, hi_loop, monkeypatch):
+    lp, _ = hi_loop
+    msg, mid = await one_page(r, tmp_path)
+    await own(r, lp, mid)
+    calls = []
+
+    async def slow(ep, m, body):
+        calls.append(m)
+        await asyncio.sleep(0.3)
+        return wc.Ok({"boxes": []})
+    monkeypatch.setattr(lp.client, "call", slow)
+    assert await recovery.drain_own_pending(lp) == 1
+    assert await recovery.reclaim(lp, idle_ms=0) == 1  # XAUTOCLAIM hands back our own in-flight entry...
+    await r.xclaim(keys.Q_LAYOUT_HI, keys.GROUP, lp.consumer, 0, [mid])
+    assert await recovery.drain_own_pending(lp) == 0  # ...and so does a second drain read
+    assert len(lp.inflight) == 1
+    await settle(lp)
+    assert len(calls) == 1 and await r.hget(keys.page("j", 1), "state") == "LAYOUT_DONE"
+    assert not lp.inflight_ids
+
+
+async def test_janitor_waits_for_drain(hi_loop, monkeypatch):
+    lp, _ = hi_loop
+    passes = []
+
+    async def spy(loop, idle_ms):
+        passes.append(idle_ms)
+        return 0
+    monkeypatch.setattr(recovery, "reclaim", spy)
+    t = asyncio.create_task(recovery.janitor(lp, idle_ms=0, every_s=0.01))
+    try:
+        await asyncio.sleep(0.1)
+        assert passes == []
+        lp.drained.set()
+        await asyncio.sleep(0.1)
+        assert passes
+    finally:
+        t.cancel()
+        await asyncio.gather(t, return_exceptions=True)
+
+
 # ---- stale delivery (idempotency) ----
 
 async def test_stale_message_for_completed_job_is_noop(r, tmp_path, hi_loop, monkeypatch):
@@ -199,30 +251,59 @@ async def test_stale_message_for_completed_job_is_noop(r, tmp_path, hi_loop, mon
 # ---- spool sweep ----
 
 async def test_sweep_spool_removes_orphaned_and_finished(r, tmp_path):
-    old = time.time() - 120
-    files = {}
-    for name, status in [("done", "COMPLETED"), ("deg", "COMPLETED_DEGRADED"), ("live", "PROCESSING"),
-                         ("orphan", None), ("fresh", None)]:
+    now = time.time()
+    for name, status, age in [("done", "COMPLETED", 120), ("deg", "COMPLETED_DEGRADED", 120),
+                              ("live", "PROCESSING", 2000), ("orphan", None, 1000),
+                              ("stalled", None, 120), ("fresh", None, 0), ("donefresh", "COMPLETED", 10)]:
         p = tmp_path / f"{name}.bin"
         p.write_bytes(b"x")
-        if name != "fresh":
-            os.utime(p, (old, old))
+        os.utime(p, (now - age, now - age))
         if status:
             await r.hset(keys.job(name), "status", status)
-        files[name] = p
     (tmp_path / "other.txt").write_bytes(b"x")
-    os.utime(tmp_path / "other.txt", (old, old))
+    os.utime(tmp_path / "other.txt", (now - 2000, now - 2000))
     assert await recovery.sweep_spool(r, str(tmp_path)) == 3
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["fresh.bin", "live.bin", "other.txt"]
+    # a job-less upload is kept for spool_orphan_age_s (900 s), so a stalled upload survives
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "donefresh.bin", "fresh.bin", "live.bin", "other.txt", "stalled.bin"]
 
 
-async def test_sweep_spool_is_bounded(r, tmp_path):
-    old = time.time() - 120
+async def test_sweep_spool_is_bounded_before_lookup(r, tmp_path, monkeypatch):
+    old = time.time() - 1000
     for i in range(5):
         (tmp_path / f"o{i}.bin").write_bytes(b"x")
         os.utime(tmp_path / f"o{i}.bin", (old, old))
+    looked = []
+    real = r.pipeline
+
+    def spy(*a, **k):
+        p = real(*a, **k)
+        h = p.hget
+        p.hget = lambda *x: (looked.append(x), h(*x))[1]
+        return p
+    monkeypatch.setattr(r, "pipeline", spy)
     assert await recovery.sweep_spool(r, str(tmp_path), limit=2) == 2
-    assert len(list(tmp_path.iterdir())) == 3
+    assert len(looked) == 2 and len(list(tmp_path.iterdir())) == 3
+
+
+async def test_sweep_spool_survives_concurrent_delete(r, tmp_path, monkeypatch):
+    old = time.time() - 1000
+    for n in ("a", "b"):
+        (tmp_path / f"{n}.bin").write_bytes(b"x")
+        os.utime(tmp_path / f"{n}.bin", (old, old))
+    real = os.scandir
+
+    class Gone:
+        name, path = "gone.bin", str(tmp_path / "gone.bin")
+        def is_file(self): return True
+        def stat(self): raise FileNotFoundError(self.path)
+
+    class Scan:
+        def __init__(self, d): self.it = real(d)
+        def __enter__(self): return [Gone(), *self.it]
+        def __exit__(self, *a): self.it.close()
+    monkeypatch.setattr(recovery.os, "scandir", Scan)
+    assert await recovery.sweep_spool(r, str(tmp_path)) == 2
 
 
 # ---- supervision ----
@@ -242,6 +323,73 @@ async def test_supervise_restarts_with_backoff_and_propagates_cancel():
     t.cancel()
     with pytest.raises(asyncio.CancelledError):
         await t
+
+
+async def test_supervise_rate_limits_tracebacks(monkeypatch):
+    lines = []
+
+    class Log:
+        def exception(self, ev, **kw): lines.append(kw)
+        def error(self, ev, **kw): pass
+    monkeypatch.setattr(recovery.log, "get", lambda *a: Log())
+    runs = []
+
+    async def flaky():
+        runs.append(1)
+        if len(runs) < 6:
+            raise RuntimeError("crash")
+        await asyncio.sleep(3600)
+    t = asyncio.create_task(recovery.supervise("flaky", flaky, backoff_s=0.01))
+    while len(runs) < 6:
+        await asyncio.sleep(0.01)
+    t.cancel()
+    await asyncio.gather(t, return_exceptions=True)
+    assert lines == [{"task": "flaky", "suppressed": 0}]  # 5 crashes, one traceback
+
+
+async def test_read_errors_retried_without_cancelling_inflight(r, tmp_path, hi_loop, monkeypatch):
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from app.worker import loops as loop_mod
+    lp, _ = hi_loop
+    msg, mid = await one_page(r, tmp_path)
+    await own(r, lp, mid)  # drained first, then in flight while the reads fail
+    fails, cancelled = [], []
+    real_connect = loop_mod.connect
+
+    async def connect(*a, **k):
+        c = await real_connect(*a, **k)
+        real = c.xreadgroup
+
+        async def flaky(*x, **y):
+            if len(fails) < 2:
+                fails.append(1)
+                raise RedisConnectionError("blip")
+            return await real(*x, **y)
+        c.xreadgroup = flaky
+        return c
+
+    async def slow(ep, m, body):
+        try:
+            await asyncio.sleep(0.4)
+        except asyncio.CancelledError:
+            cancelled.append(1)
+            raise
+        return wc.Ok({"boxes": []})
+    monkeypatch.setattr(loop_mod, "connect", connect)
+    monkeypatch.setattr(loop_mod, "READ_RETRY_S", 0.05)
+    monkeypatch.setattr(lp.client, "call", slow)
+    t = asyncio.create_task(lp.run())
+    try:
+        for _ in range(40):
+            if await r.hget(keys.page("j", 1), "state") == "LAYOUT_DONE":
+                break
+            await asyncio.sleep(0.05)
+        assert not t.done()  # the loop survived both errors
+    finally:
+        t.cancel()
+        await asyncio.gather(t, return_exceptions=True)
+    assert len(fails) == 2 and not cancelled
+    assert await r.hget(keys.page("j", 1), "state") == "LAYOUT_DONE"
 
 
 async def test_loop_restarts_after_exception(r, tmp_path, hi_loop, monkeypatch):
