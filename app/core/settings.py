@@ -20,7 +20,7 @@ class Settings:
     vlm_max_rps: float = 9.5
     vlm_cap: int = 10
     vlm_reserve: int = 0
-    bucket_recover_s: float = 5.0  # time to climb from ~0 back to max_rps after a 429
+    bucket_recover_s: float = 3.0  # time to climb from ~0 back to max_rps after a 429 (5 s cost ~1 s per chaos run, Task 15)
     # per-attempt timeouts (s) and attempts
     layout_timeout_s: float = 1.0
     vlm_timeout_s: float = 6.0
@@ -37,6 +37,7 @@ class Settings:
     vlm_limit: tuple = (2, 32, 16, 2.0)
     hi_limit: tuple = (4, 32, 32, 1.5)
     layout_limit: tuple = (4, 64, 64, 1.5)
+    worker_inflight_bytes: int = 64 * 1024**2  # extracted page bodies one worker holds at once (§17)
     # circuit breaker: open when >= fail_ratio of the last `window` calls failed
     breaker_window: int = 20
     breaker_fail_ratio: float = 0.5
@@ -56,6 +57,7 @@ class Settings:
     sse_max_streams: int = 512  # concurrent SSE streams per API process (one blocking Redis socket each)
     eval_budget: float = 2e8  # /evaluate: max estimated work (DP cells + text-Levenshtein steps) per request
     eval_timeout_s: float = 30.0  # /evaluate pool call; on timeout the pool is killed and the client gets 503
+    pagecount_children: int = 2  # per API process; counts are serialised per child (§17: ~37 MB each)
     pagecount_max_waiters: int = 64  # per API process; the 2 s lock wait is the head-of-line bound
 
 

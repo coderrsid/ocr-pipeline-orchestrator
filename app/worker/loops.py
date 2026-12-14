@@ -13,7 +13,7 @@ from app.core.redisx import connect
 from app.core.scripts import Scripts
 from app.core.settings import settings
 from app.worker import pages, recovery
-from app.worker.limiter import GradientLimiter
+from app.worker.limiter import ByteBudget, GradientLimiter
 from app.worker.breaker import Breaker
 from app.worker.client import Failed, ModelClient, Ok, Outcome, RateLimited
 
@@ -50,7 +50,9 @@ async def mover(scripts: Scripts):
 
 class ConsumerLoop:
     def __init__(self, name: str, ep: str, streams: list[str], limiter: GradientLimiter, priority: bool, *,
-                 r, scripts: Scripts, redis_url: str = settings.redis_url, client: ModelClient | None = None):
+                 r, scripts: Scripts, redis_url: str = settings.redis_url, client: ModelClient | None = None,
+                 budget: ByteBudget | None = None):
+        self.budget = budget or ByteBudget(settings.worker_inflight_bytes)  # main.build shares one per worker
         self.name, self.ep, self.streams, self.limiter, self.priority = name, ep, streams, limiter, priority
         self.r, self.scripts, self.redis_url = r, scripts, redis_url
         self.client = client or ModelClient(settings.mock_url, limiter.max)
@@ -123,17 +125,38 @@ class ConsumerLoop:
             msg = PageMsg.loads(raw)
             log.bind(trace_id=msg.trace, job_id=msg.job, page=msg.page, stage=msg.stage, attempt=msg.attempt,
                      worker=settings.worker)
-            metrics.WORKER_LAG.observe(metrics.lag_s(mid))
+            lag = metrics.lag_s(mid)
+            metrics.WORKER_LAG.observe(lag)
+            # hi lane (page 1, spec Q1): where the first-page time goes, one log line per job
+            timing = {"read_lag_ms": round(lag * 1000, 1)} if self.priority else None
             path = await self.r.hget(keys.job(msg.job), "path")
             try:
-                body = pages.extract(path, msg.page)  # ~ms, inline (§6)
+                t0 = time.monotonic()
+                body = await self.budget.take(lambda: pages.extract(path, msg.page))  # ~ms, inline (§6)
+                if timing is not None:
+                    timing["extract_ms"] = round((time.monotonic() - t0) * 1000, 1)
             except pages.Unreadable as e:
                 log.get().warning("page_unreadable", reason=str(e))
                 seq = await self.give_up(msg, stream, mid, f"unreadable: {e}")
             else:
-                out = await self.call(msg, body, deadline)
+                try:
+                    out = await self.call(msg, body, deadline, timing)
+                    if self.priority and isinstance(out, Failed) and out != TIMEOUT:
+                        # page 1 carries the first-page latency (spec Q1): a fast failure gets one immediate
+                        # retry in its slot (a new attempt, no wait) instead of backoff + a q:delay round trip
+                        msg = replace(msg, attempt=msg.attempt + 1)
+                        if timing is not None:
+                            timing["retried_in_slot"] = True  # the timings below are the second attempt's
+                        out = await self.call(msg, body, deadline, timing)
+                finally:
+                    self.budget.release(len(body))
+                    body = None
                 if isinstance(out, Ok):
+                    t0 = time.monotonic()
                     seq = await self.scripts.commit(msg, stream, mid, out.result)
+                    if timing is not None:
+                        timing["commit_ms"] = round((time.monotonic() - t0) * 1000, 1)
+                        log.get().info("hi_lane_timing", committed_at=round(time.time(), 4), **timing)
                     if seq >= 0:
                         lat = metrics.lag_s(mid)
                         metrics.PAGE_LATENCY.labels(msg.stage).observe(lat)
@@ -156,7 +179,8 @@ class ConsumerLoop:
             await asyncio.sleep(wait)
         return True
 
-    async def call(self, msg: PageMsg, body: bytes, deadline: float) -> Outcome | BreakerOpen:
+    async def call(self, msg: PageMsg, body: bytes, deadline: float,
+                   timing: dict | None = None) -> Outcome | BreakerOpen:
         """One attempt, held in its slot for at most `max_slot_s` from the read, so a live entry never looks
         idle to the janitor (§12.3). A 429 keeps the slot and waits min(Retry-After, 2 s) without spending
         the attempt (§10.2); a streak of max_429_streak, or an exhausted budget, returns RateLimited to be
@@ -168,21 +192,26 @@ class ConsumerLoop:
         left = deadline - time.monotonic() - call_s
         if left <= 0:
             return OVER_BUDGET
+        t0 = time.monotonic()
         try:
             async with asyncio.timeout(left):
                 await self.limiter.acquire()  # slot before token: a shrunk limit never strands taken tokens
         except TimeoutError:
             return OVER_BUDGET
+        t1 = time.monotonic()
         out = rtt = None
         try:
             for n in range(1, settings.max_429_streak + 1):
                 if not await self.take(deadline, call_s):
                     out = OVER_BUDGET
                     break
-                t0 = time.monotonic()
+                t2 = time.monotonic()
                 out = await self.client.call(self.ep, msg, body)
                 if not isinstance(out, RateLimited):
-                    rtt = time.monotonic() - t0
+                    rtt = time.monotonic() - t2
+                    if timing is not None:
+                        timing.update(slot_ms=round((t1 - t0) * 1000, 1), token_ms=round((t2 - t1) * 1000, 1),
+                                      call_ms=round(rtt * 1000, 1), calls_429=n - 1)
                     break
                 metrics.RATELIMIT_429.labels(self.ep).inc()
                 await self.scripts.on_429(self.ep)
@@ -191,9 +220,11 @@ class ConsumerLoop:
                     break  # park instead of waiting
                 await asyncio.sleep(wait)
         finally:  # RTT = model call only; 429s, fast errors and cancels free the slot without a sample
-            if isinstance(out, Ok) or out == TIMEOUT:
-                self.limiter.release(rtt, out == TIMEOUT)
-            else:
+            if out == TIMEOUT:
+                self.limiter.release(rtt, True)
+            elif isinstance(out, Ok) and msg.attempt == 0:
+                self.limiter.release(rtt)
+            else:  # a retry may join a computation an earlier attempt started: its RTT says nothing about load
                 self.limiter.release(None)
         if isinstance(out, Ok):
             self.breaker.record(True, probe)

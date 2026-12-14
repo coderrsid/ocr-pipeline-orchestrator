@@ -83,7 +83,7 @@ async def test_janitor_claims_from_dead_consumer(r, tmp_path, hi_loop):
 async def poison(lp, monkeypatch):
     calls = []
 
-    async def boom(msg, body, deadline):
+    async def boom(msg, body, deadline, timing=None):
         calls.append(msg)
         raise RuntimeError("poison")
     monkeypatch.setattr(lp, "call", boom)

@@ -10,7 +10,7 @@ import pytest
 import pytest_asyncio
 from PIL import Image
 
-from app.api.pagecount import PageCountBusy, PageCounter, PageCountError, _parse
+from app.api.pagecount import CounterPool, PageCountBusy, PageCounter, PageCountError, _parse
 
 # child whose count_pages stalls on a "slow" path and dies on a "crash" path; starts 1 s late while SLOWSTART exists
 RIGGED = [sys.executable, "-c", """
@@ -240,3 +240,20 @@ async def test_latency_and_rss(counter, tmp_path):
     (b"[false, 1]\n", None), (b'{"a": 1}\n', None)])
 def test_reply_parse_rejects_anything_but_a_reply(line, want):
     assert _parse(line) == want  # None => count() treats the stream as desynced: respawn + "crashed"
+
+
+async def test_pool_spreads_counts_over_children(tmp_path):
+    pool = CounterPool(2)
+    a, b = pool.counters
+    a.cmd = b.cmd = RIGGED + [str(tmp_path / "nostart")]
+    await pool.start()
+    try:
+        slow = asyncio.create_task(pool.count(pdf(tmp_path, "x.slow", 1), "pdf", 100, timeout=5))
+        await asyncio.sleep(0.05)  # one child is now busy with the stalled count
+        t = time.perf_counter()
+        assert await pool.count(pdf(tmp_path, "ok.pdf", 3), "pdf", 100) == 3
+        assert time.perf_counter() - t < 1  # served by the idle child, not queued behind the stall
+        slow.cancel()
+        await asyncio.gather(slow, return_exceptions=True)
+    finally:
+        await pool.stop()

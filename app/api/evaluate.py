@@ -9,7 +9,6 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from app.core.settings import settings
-from app.evalx import score
 
 router = APIRouter()
 
@@ -86,6 +85,7 @@ async def _in_pool(raw: bytes):
     except asyncio.TimeoutError:
         return _busy()
     pool = get_pool()
+    from app.evalx import score  # lazy: numpy/scipy/rapidfuzz cost ~50 MB per API process (§17), only /evaluate needs them
     try:
         out = await asyncio.wait_for(
             asyncio.get_running_loop().run_in_executor(pool, score.run_bytes, raw), cfg.eval_timeout_s)
@@ -111,5 +111,6 @@ async def evaluate(request: Request):
         return _err(413, f"body larger than {MAX_BODY} bytes")
     if len(raw) > BIG_BODY:
         return await _in_pool(raw)
+    from app.evalx import score
     out = score.run_bytes(raw, INLINE_COST)
     return await _in_pool(raw) if out[0] == "pool" else _reply(out)

@@ -12,6 +12,9 @@ Image.MAX_IMAGE_PIXELS = 50_000_000
 warnings.simplefilter("error", Image.DecompressionBombWarning)
 DECODE_BUDGET = 150_000_000  # bytes a decoded frame may take (w * h * bands): a 50 MP RGB page
 MAX_OPEN = 8
+# A cached handle keeps what it has read (qpdf holds every stream it fetched; PIL the decoded frame), so the
+# LRU is bounded in bytes too: an image-heavy file is closed after each page instead of growing by its size.
+CACHE_BYTES = 32 * 1024**2
 
 
 class Unreadable(Exception):
@@ -24,6 +27,7 @@ def check_image(im) -> None:
     if w * h > Image.MAX_IMAGE_PIXELS or w * h * len(im.getbands()) > DECODE_BUDGET:
         raise Unreadable(f"image {w}x{h} {im.mode} over the pixel budget")
 _open: "OrderedDict[str, pikepdf.Pdf | Image.Image]" = OrderedDict()  # touched only from the event loop (§10.5)
+_held: dict[str, int] = {}  # path -> bytes its handle has read so far (estimated by the pages extracted)
 
 
 def _handle(path):
@@ -32,10 +36,16 @@ def _handle(path):
         with open(path, "rb") as f:
             pdf = f.read(4) == b"%PDF"
         h = _open[path] = pikepdf.open(path, attempt_recovery=False) if pdf else Image.open(path)
-        while len(_open) > MAX_OPEN:
-            _open.popitem(last=False)[1].close()
+        _held[path] = 0
     _open.move_to_end(path)
     return h
+
+
+def _trim(path, n):
+    """Charge `path`'s handle n bytes, then close least-recently-used handles (this one last) until in budget."""
+    _held[path] += n
+    while _open and (len(_open) > MAX_OPEN or sum(_held.values()) > CACHE_BYTES):
+        forget(next(iter(_open)))
 
 
 def extract(path: str, page: int) -> bytes:
@@ -60,15 +70,19 @@ def _extract(path, page):
         out = pikepdf.new()
         out.pages.append(h.pages[page - 1])
         out.save(b)
+        held = b.tell()
     else:
         h.seek(page - 1)
         check_image(h)
         (h if h.mode in ("1", "L", "LA", "I", "P", "RGB", "RGBA") else h.convert("RGB")).save(b, "PNG")  # e.g. CMYK JPEG
+        held = h.size[0] * h.size[1] * len(h.getbands())
+    _trim(path, held)
     return b.getvalue()
 
 
 def forget(path: str) -> None:
     """Close and drop the cached handle (job finished, its file is about to go)."""
     h = _open.pop(path, None)
+    _held.pop(path, None)
     if h is not None:
         h.close()

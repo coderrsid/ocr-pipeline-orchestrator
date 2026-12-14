@@ -1,0 +1,29 @@
+{
+ "upload_mb": 99.9,
+ "status": 202,
+ "response": {
+  "job_id": "56230041562745de9071f51aa3de39d6"
+ },
+ "upload_s": 2.47,
+ "baseline_mb": {
+  "rss": 133.0,
+  "cgroup": 75.7,
+  "cgroup_anon": 71.1
+ },
+ "peak_mb": {
+  "rss": 133.7,
+  "cgroup": 177.6,
+  "cgroup_anon": 71.7
+ },
+ "growth_mb": {
+  "rss": 0.7,
+  "cgroup": 101.8,
+  "cgroup_anon": 0.7
+ },
+ "limit_mb": 20,
+ "pass": true,
+ "note": "cgroup (memory.current) includes the spool file's page cache; asserted on rss and cgroup_anon"
+}
+job 56230041562745de9071f51aa3de39d6 status=COMPLETED after 6s
+e4825ccc0146 VmHWM=194MB cgroup_peak=254MB
+592399df0ecb VmHWM=155MB cgroup_peak=134MB

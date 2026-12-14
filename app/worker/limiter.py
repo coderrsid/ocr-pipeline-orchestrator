@@ -41,7 +41,11 @@ class GradientLimiter:
             while self._samples[0][0] < now - self.window_s:
                 self._samples.popleft()
             self._smooth = rtt_s if self._smooth is None else 0.8 * self._smooth + 0.2 * rtt_s
-            noload = min(r for _, r in self._samples)
+            # windowed 10th percentile, not the min: a retry that joins a computation the model already finished
+            # (the earlier attempt timed out) returns in ms, and one such sample as "no-load RTT" would hold the
+            # limit at its floor for a whole window (seen after the chaos latency spike, spec Q2)
+            rtts = sorted(r for _, r in self._samples)
+            noload = rtts[len(rtts) // 10]
             g = max(0.5, min(1.0, self.tolerance * noload / self._smooth))
             self._limit = max(self.min, min(self.max, self._limit * g + math.sqrt(self._limit)))
         if self._inflight >= self.limit:
@@ -56,3 +60,38 @@ class GradientLimiter:
     async def _wake(self):
         async with self._cond:
             self._cond.notify_all()
+
+
+class ByteBudget:
+    """Bytes of extracted page bodies one worker holds at once (§17), shared by its loops. A body's size is known
+    only after extraction, so a page is let in while used < limit and charged with no await in between: the
+    total stays under 2 x limit. A page bigger than the whole limit is held alone: it waits for an empty
+    budget (new pages wait behind it, so it can't starve) and is extracted again."""
+
+    def __init__(self, limit: int):
+        self.limit, self.used, self._big = limit, 0, 0
+        self._changed = asyncio.Event()
+
+    async def _until(self, pred):
+        while not pred():
+            await self._changed.wait()
+
+    async def take(self, produce) -> bytes:
+        """produce() is synchronous (inline extraction, §6). Pair every take with release(len(body))."""
+        await self._until(lambda: self.used < self.limit and not self._big)
+        body = produce()
+        while len(body) > self.limit and self.used:
+            del body
+            self._big += 1
+            try:
+                await self._until(lambda: self.used == 0)
+            finally:
+                self._big -= 1
+            body = produce()
+        self.used += len(body)
+        return body
+
+    def release(self, n: int):
+        self.used -= n
+        self._changed.set()  # wake every waiter to re-check; they wait on the fresh Event next time
+        self._changed = asyncio.Event()

@@ -72,10 +72,12 @@ async def run_job(client: httpx.AsyncClient, api: str, body: bytes) -> dict:
             t, kind = ms(), ev["event"]
             if kind == "job.accepted":
                 job_id, asm = ev["job_id"], Assembler(ev["total_pages"])
+                rec["job_id"] = job_id
                 rec["accepted"] = rec["accepted"] or t
                 continue
             if kind == "page.layout" and rec["first_layout"] is None:
-                rec["first_layout"] = t
+                rec["first_layout"], rec["first_layout_page"] = t, ev.get("page")
+                rec["first_layout_epoch"] = time.time()  # to line up with the worker's hi_lane_timing log
             if kind in TERMINAL:
                 rec["page_ms"].append(t)
                 rec["fallbacks"] += bool(ev.get("fallback"))

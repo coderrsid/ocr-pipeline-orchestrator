@@ -242,6 +242,14 @@ async def test_lru_closes_evicted_handles(tmp_path):
         pages.forget(p)
 
 
+async def test_lru_bounded_in_bytes(tmp_path, monkeypatch):
+    monkeypatch.setattr(pages, "CACHE_BYTES", 1)  # every handle has read more than this: none stays cached
+    p = tmp_path / "a.bin"
+    p.write_bytes(pdf_bytes(2))
+    assert pikepdf.open(io.BytesIO(pages.extract(str(p), 2))).pages
+    assert str(p) not in pages._open and str(p) not in pages._held
+
+
 def mock_client(handler):
     c = wc.ModelClient("http://m", 4)
     c.http = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://m")

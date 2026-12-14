@@ -48,6 +48,9 @@ class ModelClient:
             return Failed("timeout")
         except httpx.TransportError:  # includes RemoteProtocolError (connection reset mid-response)
             return Failed("conn")
+        # httpx's Response <-> BoundAsyncStream cycle keeps the request, and so the page body, alive until a
+        # rare full gc: break it (the body is already read) so a large page is freed when its call ends (§17)
+        resp.stream = None
         if resp.status_code == 429:
             try:
                 return RateLimited(max(0.0, float(resp.headers.get("retry-after", "1"))))

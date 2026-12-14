@@ -148,6 +148,7 @@ async def ingest(request: Request) -> Job:
     sink = None
     try:
         t_in = time.time()
+        t0 = time.perf_counter()
         if request.headers.get("content-type", "").startswith("multipart/form-data"):
             def mk():
                 nonlocal sink
@@ -164,6 +165,7 @@ async def ingest(request: Request) -> Job:
             fd = os.open(path, os.O_RDONLY)
             os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
             os.close(fd)
+        t_spooled = time.perf_counter()
         try:  # returns or raises only once the child is done with the file (killed and reaped on timeout)
             total = await request.app.state.counter.count(path, sink.kind, cfg.max_pages)
         except PageCountError as e:
@@ -172,6 +174,7 @@ async def ingest(request: Request) -> Job:
             raise HTTPException(503, "page counter busy", headers={"Retry-After": "1"}) from None
         if not 1 <= total <= cfg.max_pages:
             raise HTTPException(422, f"page count {total} outside 1..{cfg.max_pages}")
+        t_counted = time.perf_counter()
         await scripts.release(cfg.max_pages - total, nbytes - sink.n)  # keep what the job really uses
         held_pages, held_bytes = total, sink.n
 
@@ -202,7 +205,9 @@ async def ingest(request: Request) -> Job:
                     raise HTTPException(409, "idempotency key raced; retry") from None
                 return await _existing(r, won)
         committed = True
-        log.get().info("job_accepted", total_pages=total)
+        log.get().info("job_accepted", total_pages=total, spool_ms=round((t_spooled - t0) * 1000, 1),
+                       count_ms=round((t_counted - t_spooled) * 1000, 1),
+                       commit_ms=round((time.perf_counter() - t_counted) * 1000, 1))
         return Job(jid, total, path, event)
     finally:
         if not committed:

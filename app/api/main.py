@@ -8,7 +8,7 @@ from redis.exceptions import ResponseError
 
 from app.api import evaluate, result, sse
 from app.api.ingest import ingest
-from app.api.pagecount import PageCounter
+from app.api.pagecount import CounterPool
 from app.core import keys, metrics, redisx
 from app.core.scripts import Scripts
 from app.core.settings import settings
@@ -27,10 +27,11 @@ async def setup_groups(r):
 @asynccontextmanager
 async def lifespan(app):
     app.state.r = await redisx.connect(settings.redis_url, pool_size=128, warm=64)
-    sse.blocking = await redisx.connect(settings.redis_url, pool_size=settings.sse_max_streams, wait_s=1)  # one socket per live stream
+    # one socket per live stream; pre-opened so a burst of new streams doesn't pay the connects
+    sse.blocking = await redisx.connect(settings.redis_url, pool_size=settings.sse_max_streams, warm=64, wait_s=1)
     app.state.scripts = Scripts(app.state.r)
     await setup_groups(app.state.r)
-    app.state.counter = PageCounter()
+    app.state.counter = CounterPool(settings.pagecount_children)
     await app.state.counter.start()
     yield
     await app.state.counter.stop()

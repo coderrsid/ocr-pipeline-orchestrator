@@ -4,6 +4,8 @@ x-app: &app
     REDIS_URL: redis://redis:6379/0
     MOCK_URL: http://mock:8001
     DATA_DIR: /data
+    # fixed glibc mmap threshold: large page bodies go back to the OS when freed instead of ratcheting the heap
+    MALLOC_MMAP_THRESHOLD_: "1048576"
 
 services:
   redis:
@@ -29,8 +31,9 @@ services:
 
   api:
     <<: *app
-    # 2 uvicorn processes: prometheus multiprocess dir, wiped on every container start
-    command: sh -c 'rm -rf /prom/* && exec uvicorn app.api.main:app --host 0.0.0.0 --port 8000 --workers 2 --loop uvloop --no-access-log'
+    # 1 uvicorn process (§17: a 2nd costs ~130 MB summed RSS with its page-count children); prometheus
+    # multiprocess dir kept so --workers can go back up, wiped on every container start
+    command: sh -c 'rm -rf /prom/* && exec uvicorn app.api.main:app --host 0.0.0.0 --port 8000 --workers 1 --loop uvloop --no-access-log'
     environment:
       <<: *env
       PROMETHEUS_MULTIPROC_DIR: /prom

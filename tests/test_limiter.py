@@ -1,6 +1,6 @@
 import asyncio
 
-from app.worker.limiter import GradientLimiter
+from app.worker.limiter import ByteBudget, GradientLimiter
 
 
 class Clock:
@@ -45,6 +45,15 @@ def test_single_spike_tolerated():
     assert abs(lim.limit - before) <= 0.2 * before
 
 
+def test_one_instant_sample_does_not_collapse_limit():
+    lim, c = mk()
+    feed(lim, c, 2.0, 50)
+    before = lim.limit
+    feed(lim, c, 0.01, 1)  # a retry joining an already-finished computation
+    feed(lim, c, 2.0, 30)
+    assert lim.limit >= before
+
+
 def test_dropped_shrinks_and_none_rtt_is_not_a_sample():
     lim, c = mk()
     lim.release(None, False)
@@ -81,3 +90,26 @@ async def test_release_wakes_only_when_a_slot_opened():
     await asyncio.sleep(0)
     await asyncio.sleep(0)
     assert not lim._wakers
+
+
+async def test_byte_budget_bounds_bytes_and_holds_oversized_page_alone():
+    b = ByteBudget(100)
+    small = await b.take(lambda: b"x" * 60)
+    second = await b.take(lambda: b"x" * 60)  # let in under the limit; total stays < 2 x limit
+    assert b.used == 120
+    third = asyncio.create_task(b.take(lambda: b"x" * 10))
+    big_calls = []
+    big = asyncio.create_task(b.take(lambda: big_calls.append(1) or b"x" * 150))
+    await asyncio.sleep(0.01)
+    assert not third.done() and not big.done()  # over the limit: both wait
+    b.release(len(second))
+    await asyncio.sleep(0.01)
+    assert third.done() and not big.done()  # 70 < 100 admits the small page; the big one extracted, saw others, waits
+    late = asyncio.create_task(b.take(lambda: b"x" * 1))
+    b.release(len(small)); b.release(len(third.result()))
+    await asyncio.sleep(0.01)
+    assert big.done() and b.used == 150 and len(big_calls) == 2  # alone, re-extracted
+    assert not late.done()  # nothing joins an oversized page
+    b.release(150)
+    await asyncio.sleep(0.01)
+    assert late.done() and b.used == 1

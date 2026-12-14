@@ -67,7 +67,7 @@ class MemorySampler:
         self.ctrs, self.stop, self.t0 = ctrs, threading.Event(), time.monotonic()
         self.peak = {s: {"rss": 0.0, "cgroup": 0.0, "cgroup_peak_at_s": 0.0} for s in ctrs}
         self.total = {"rss": 0.0, "cgroup": 0.0, "cgroup_peak_at_s": 0.0}
-        self.ticks = 0
+        self.ticks, self.max_span = 0, 0.0
         self.thread = threading.Thread(target=self._loop, daemon=True)
 
     def _loop(self):
@@ -77,7 +77,11 @@ class MemorySampler:
                                          stderr=subprocess.DEVNULL, text=True) for s, c in self.ctrs.items()}
             at, tick = start - self.t0, {"rss": 0.0, "cgroup": 0.0}
             for svc, pr in procs.items():
-                lines = pr.communicate()[0].split()
+                try:
+                    lines = pr.communicate(timeout=5)[0].split()
+                except subprocess.TimeoutExpired:  # a hung exec must not stall the sampler for the whole run
+                    pr.kill(); pr.communicate()
+                    continue
                 if not (len(lines) == 2 and lines[0].isdigit() and lines[1].isdigit()):
                     continue  # container down (killed): it holds no memory this tick
                 rss, cg, pk = int(lines[1]) / 1024, int(lines[0]) / 2**20, self.peak[svc]
@@ -90,6 +94,7 @@ class MemorySampler:
             self.total["rss"], self.total["cgroup"] = (max(self.total["rss"], tick["rss"]),
                                                        max(self.total["cgroup"], tick["cgroup"]))
             self.ticks += 1
+            self.max_span = max(self.max_span, time.monotonic() - start)  # how long one "simultaneous" read took
             self.stop.wait(max(0.0, SAMPLE_S - (time.monotonic() - start)))
 
     def __enter__(self):
@@ -105,7 +110,7 @@ class MemorySampler:
         return {"peak_mb": {s: r(v) for s, v in self.peak.items()},
                 "peak_total_mb": r(self.total),
                 "sum_of_peaks_mb": {k: round(sum(v[k] for v in self.peak.values())) for k in ("rss", "cgroup")},
-                "memory_samples": self.ticks}
+                "memory_samples": self.ticks, "max_tick_span_ms": round(self.max_span * 1000)}
 
 
 def pct(xs, p):
@@ -195,7 +200,8 @@ async def load(n, pages, with_chaos) -> dict:
         "max_computed_per_key": stats["max_computed_per_key"],
         "model_calls": {"total": stats["calls_total"], "computed": stats["computed_total"]},
         "errors": errors[:10],
-    }
+    }, [{k: r.get(k) for k in ("job_id", "accepted", "first_layout", "first_layout_page", "first_layout_epoch")}
+        for r in recs]
 
 
 def main():
@@ -206,6 +212,7 @@ def main():
     ap.add_argument("--kill-worker", action="store_true", help="SIGKILL worker-1 mid-run, docker start it 3 s later")
     ap.add_argument("--from-host", action="store_true", help="host: generate load via localhost, not in-network")
     ap.add_argument("--out")
+    ap.add_argument("--jobs-out", help="per-job TTFP records (job_id, ms, epoch) as JSON, for tail analysis")
     a = ap.parse_args()
 
     has_docker = not IN_DOCKER and shutil.which("docker") is not None
@@ -217,7 +224,8 @@ def main():
         killer = Killer(ctrs["worker-1"], 30 if a.chaos else 20) if a.kill_worker else None
         if has_docker and not a.from_host:
             cmd = ["compose", "--profile", "tools", "run", "--rm", "-T", "bench", "python", "-m", "bench.run",
-                   "--jobs", str(a.jobs), "--pages", str(a.pages)] + (["--chaos"] if a.chaos else [])
+                   "--jobs", str(a.jobs), "--pages", str(a.pages)] + (["--chaos"] if a.chaos else []) + (
+                   ["--jobs-out", a.jobs_out] if a.jobs_out else [])  # a path under the repo (mounted at /srv)
             p = docker(*cmd)
             if p.returncode:
                 sys.exit(f"in-network run failed ({p.returncode}): {p.stderr[-2000:]}")
@@ -226,7 +234,9 @@ def main():
                 if line.startswith("chaos:"):
                     log(line)
         else:
-            out = asyncio.run(load(a.jobs, a.pages, a.chaos))
+            out, per_job = asyncio.run(load(a.jobs, a.pages, a.chaos))
+            if a.jobs_out:
+                Path(a.jobs_out).write_text(json.dumps(per_job))
         if killer:
             killer.join()
     if sampler:

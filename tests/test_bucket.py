@@ -33,9 +33,11 @@ async def test_recovers_to_max_in_about_5s(r):
     s = Scripts(r)
     await s.on_429("vlm")
     assert await s.rate("vlm") == 4.75
-    for _ in range(26):
+    for i in range(26):
         await asyncio.sleep(0.2)
         await s.on_ok("vlm")
+        if i == 4:  # ~1 s in: climbing linearly, not yet at max (an inc_ts that isn't reset would overshoot)
+            assert 4.75 < await s.rate("vlm") < settings.vlm_max_rps
     assert await s.rate("vlm") == settings.vlm_max_rps
 
 

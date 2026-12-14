@@ -16,6 +16,7 @@ AS_BYTES = 512 * 1024**2
 LOCK_WAIT = 2.0  # max queue wait behind a slow count: hostile files can't park legit uploads for minutes
 START_WAIT = 10.0
 HEADROOM = 64 * 1024**2
+MMAP_MAX = 16 * 1024**2
 
 
 class PageCountError(Exception):
@@ -108,6 +109,22 @@ class PageCounter:
         return val
 
 
+class CounterPool:
+    """n children per API process: a count waits only behind the counts queued on its own child."""
+
+    def __init__(self, n: int):
+        self.counters = [PageCounter() for _ in range(n)]
+
+    async def start(self):
+        await asyncio.gather(*(c.start() for c in self.counters))
+
+    async def stop(self):
+        await asyncio.gather(*(c.stop() for c in self.counters))
+
+    async def count(self, *args, **kw) -> int:
+        return await min(self.counters, key=lambda c: c.waiting + c.lock.locked()).count(*args, **kw)
+
+
 def _parse(line: bytes):
     try:
         reply = json.loads(line)
@@ -150,7 +167,11 @@ def count_pages(path: str, kind: str, limit: int) -> int:
     import pikepdf
     from PIL import Image
     if kind == "pdf":
-        with pikepdf.open(path, attempt_recovery=False) as pdf:
+        # mmap opens a small file ~6x faster than pikepdf's default Python-stream reader (0.1 vs 0.66 ms for
+        # 20 pages): the count is serialised per API process, so it sets the first-event tail under 50 uploads.
+        # Large files keep the default reader so their mapping can't eat the child's RLIMIT_AS.
+        mode = pikepdf.AccessMode.mmap if os.path.getsize(path) <= MMAP_MAX else pikepdf.AccessMode.default
+        with pikepdf.open(path, attempt_recovery=False, access_mode=mode) as pdf:
             # /Size first (O(1)) for honest files; the real xref count catches a /Size that lies
             if int(pdf.trailer.get("/Size", 0)) > MAX_OBJECTS or len(pdf.objects) > MAX_OBJECTS:
                 raise Rejected("too many objects")
