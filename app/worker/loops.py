@@ -52,7 +52,8 @@ class ConsumerLoop:
     def __init__(self, name: str, ep: str, streams: list[str], limiter: GradientLimiter, priority: bool, *,
                  r, scripts: Scripts, redis_url: str = settings.redis_url, client: ModelClient | None = None,
                  budget: ByteBudget | None = None):
-        self.budget = budget or ByteBudget(settings.worker_inflight_bytes)  # main.build shares one per worker
+        # main.build shares one per worker
+        self.budget = budget or ByteBudget(settings.worker_inflight_bytes, settings.max_slot_s)
         self.name, self.ep, self.streams, self.limiter, self.priority = name, ep, streams, limiter, priority
         self.r, self.scripts, self.redis_url = r, scripts, redis_url
         self.client = client or ModelClient(settings.mock_url, limiter.max)

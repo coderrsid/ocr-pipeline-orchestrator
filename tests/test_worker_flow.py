@@ -13,6 +13,7 @@ import httpx
 import pikepdf
 import pytest
 import pytest_asyncio
+import structlog
 import uvicorn
 from PIL import Image
 
@@ -314,6 +315,7 @@ async def test_hi_5xx_then_ok_commits_in_slot(r, tmp_path, hi_loop):
     msg, mid = await one_page(r, tmp_path)
     await lp.handle(keys.Q_LAYOUT_HI, mid, msg.dumps())
     assert seen == [0, 1]  # second attempt in the same slot, no wait
+    assert structlog.contextvars.get_contextvars()["attempt"] == 1  # later log lines carry the new attempt
     assert await r.hget(keys.page("j", 1), "state") == "LAYOUT_DONE"
     assert await delayed(r) == [] and await pending(r) == 0
 

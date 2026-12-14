@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 from app.worker.limiter import ByteBudget, GradientLimiter
 
@@ -129,3 +130,28 @@ async def test_byte_budget_priority_skips_oversized_hold_under_hard_cap():
     b.release(len(big))
     await asyncio.sleep(0.01)
     assert late_hi.done() and bulk.done() and b.used == 90
+
+
+async def test_byte_budget_oversized_page_not_starved_by_priority():
+    b = ByteBudget(100, grace_s=0.1)
+    first = await b.take(lambda: b"x" * 10)
+    t0 = time.monotonic()
+    big = asyncio.create_task(b.take(lambda: b"x" * 150))  # oversized, waits for an empty budget
+    await asyncio.sleep(0)
+    assert not big.done()
+
+    async def page1():  # steady page-1 traffic: each holds 5 bytes for 30 ms
+        body = await b.take(lambda: b"x" * 5, priority=True)
+        await asyncio.sleep(0.03)
+        b.release(len(body))
+    feeders = [asyncio.create_task(page1())]
+    await asyncio.sleep(0.01)
+    b.release(len(first))  # from here on only page-1 holders keep used > 0
+    while not big.done() and time.monotonic() - t0 < 1.0:
+        feeders.append(asyncio.create_task(page1()))
+        await asyncio.sleep(0.01)  # always one in flight: used never reaches 0 while they pass
+    assert big.done(), "oversized page starved by priority takes"
+    assert time.monotonic() - t0 < 0.1 + 0.03 + 0.1  # grace + drain of in-flight holders + slack
+    b.release(150)
+    await asyncio.gather(*feeders)
+    assert b.used == 0
