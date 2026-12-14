@@ -60,6 +60,7 @@ class ConsumerLoop:
         self.consumer = f"{settings.worker}-{name}"
         self.inflight: set[asyncio.Task] = set()
         self.inflight_ids: set[tuple[str, str]] = set()  # (stream, id): never two tasks for one message
+        self.redrain = False  # set on a Redis error (read or page task); run() re-drains its PEL after a good read
         self.drained = asyncio.Event()  # set once run() has drained its own PEL; the janitor waits for it
         self.breaker = Breaker(settings.breaker_window, settings.breaker_fail_ratio, settings.breaker_open_s)
         metrics.track(self)
@@ -86,12 +87,21 @@ class ConsumerLoop:
                     if time.monotonic() - last_err >= 10:
                         last_err = time.monotonic()
                         log.get().exception("read_error", loop=self.name)
+                    self.redrain = True
                     await asyncio.sleep(READ_RETRY_S)
                     continue
                 read_at = time.monotonic()
                 for stream, entries in res or []:
                     for mid, f in entries:
                         self.spawn(stream, mid, f.get("m", ""), read_at)
+                if self.redrain:  # Redis is back: resume pages whose tasks failed in the outage (or whose
+                    # XREADGROUP reply was lost) now, not after janitor_idle_s. inflight_ids skips live ones.
+                    self.redrain = False  # cleared first: a task failing during the drain sets it again
+                    try:
+                        await recovery.drain_own_pending(self)
+                    except (RedisConnectionError, RedisTimeoutError, OSError):
+                        self.redrain = True  # still flapping: try again after the next good read
+                        await asyncio.sleep(READ_RETRY_S)
         finally:
             for t in self.inflight:  # their entries stay in our PEL: the restarted run drains them
                 t.cancel()
@@ -170,7 +180,9 @@ class ConsumerLoop:
                 await self.cleanup_if_done(msg.job, path)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as e:
+            if isinstance(e, (RedisConnectionError, RedisTimeoutError)):
+                self.redrain = True  # resumed by run() after its next good read, not after janitor_idle_s
             log.get().exception("page_task_error_left_pending", stream=stream, msg_id=mid, raw=raw[:512])
 
     async def take(self, deadline: float, call_s: float) -> bool:

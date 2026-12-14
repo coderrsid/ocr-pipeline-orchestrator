@@ -417,3 +417,73 @@ async def test_loop_restarts_after_exception(r, tmp_path, hi_loop, monkeypatch):
         await asyncio.gather(t, return_exceptions=True)
     assert crashes and await r.hget(keys.page("j", 1), "state") == "LAYOUT_DONE"
     assert await pending(r) == 0
+
+
+async def test_pending_resumed_right_after_read_recovers(r, tmp_path, hi_loop, monkeypatch):
+    """A page left pending in our PEL during an outage (its task's commit failed) restarts on the first good
+    read after the outage, not after janitor_idle_s (no janitor runs here)."""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from app.worker import loops as loop_mod
+    lp, _ = hi_loop
+    msg, mid = await one_page(r, tmp_path)  # pending on another consumer for now
+    outage, fails = asyncio.Event(), []
+    real_connect = loop_mod.connect
+
+    async def connect(*a, **k):
+        c = await real_connect(*a, **k)
+        real = c.xreadgroup
+
+        async def flaky(*x, **y):
+            if not outage.is_set():
+                fails.append(1)
+                raise RedisConnectionError("restarting")
+            return await real(*x, **y)
+        c.xreadgroup = flaky
+        return c
+    monkeypatch.setattr(loop_mod, "connect", connect)
+    monkeypatch.setattr(loop_mod, "READ_RETRY_S", 0.05)
+    monkeypatch.setattr(loop_mod, "BLOCK_MS", 100)  # the first good read returns empty after BLOCK_MS
+    t = asyncio.create_task(lp.run())
+    try:
+        while not fails:
+            await asyncio.sleep(0.01)
+        await own(r, lp, mid)  # in our PEL with no task: what a failed commit during the outage leaves
+        outage.set()
+        for _ in range(40):
+            if await r.hget(keys.page("j", 1), "state") == "LAYOUT_DONE":
+                break
+            await asyncio.sleep(0.05)
+    finally:
+        t.cancel()
+        await asyncio.gather(t, return_exceptions=True)
+    assert await r.hget(keys.page("j", 1), "state") == "LAYOUT_DONE" and await pending(r) == 0
+
+
+async def test_task_redis_error_resumed_without_read_error(r, tmp_path, hi_loop, monkeypatch):
+    """The G4 rerun case: a loop whose blocked read never saw the restart, but whose page task's commit hit
+    it. The entry is re-run after the next good read (~BLOCK_MS), not after janitor_idle_s."""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    from app.worker import loops as loop_mod
+    lp, _ = hi_loop
+    msg, mid = await one_page(r, tmp_path)
+    await own(r, lp, mid)  # picked up by run()'s start-up drain
+    real, commits = lp.scripts.commit, []
+
+    async def once(*a, **k):
+        commits.append(1)
+        if len(commits) == 1:
+            raise RedisConnectionError("restarting")
+        return await real(*a, **k)
+    monkeypatch.setattr(lp.scripts, "commit", once)
+    monkeypatch.setattr(loop_mod, "BLOCK_MS", 100)
+    t = asyncio.create_task(lp.run())
+    try:
+        for _ in range(40):
+            if await r.hget(keys.page("j", 1), "state") == "LAYOUT_DONE":
+                break
+            await asyncio.sleep(0.05)
+    finally:
+        t.cancel()
+        await asyncio.gather(t, return_exceptions=True)
+    assert len(commits) == 2 and await r.hget(keys.page("j", 1), "state") == "LAYOUT_DONE"
+    assert await pending(r) == 0
