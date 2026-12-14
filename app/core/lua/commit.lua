@@ -11,7 +11,8 @@ local acked = redis.call('XACKDEL', KEYS[5], 'workers', 'IDS', 1, ARGV[2])
 if cur ~= (stage == 'layout' and 'PENDING' or 'LAYOUT_DONE') then return -1 end
 -- recorded only by the commit that both acked the entry and moved the page: no duplicate or stale record
 if ARGV[11] ~= '' and acked[1] ~= -1 then
-  redis.call('XADD', KEYS[9], '*', 'stream', KEYS[5], 'msg', ARGV[12], 'reason', ARGV[11], 'msg_id', ARGV[2])
+  -- MAXLEN ~10000: see dead.lua
+  redis.call('XADD', KEYS[9], 'MAXLEN', '~', 10000, '*', 'stream', KEYS[5], 'msg', ARGV[12], 'reason', ARGV[11], 'msg_id', ARGV[2])
 end
 
 local new, field, ev, result, stored = 'FINAL', 'vlm', 'page.final', ARGV[3], ARGV[3]
