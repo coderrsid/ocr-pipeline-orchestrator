@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 from fastapi import FastAPI, HTTPException, Request
 from redis.exceptions import ResponseError
 
-from app.api import result, sse
+from app.api import evaluate, result, sse
 from app.api.ingest import ingest
 from app.api.pagecount import PageCounter
 from app.core import keys, redisx
@@ -39,6 +39,7 @@ async def lifespan(app):
 app = FastAPI(lifespan=lifespan)
 app.include_router(sse.router)
 app.include_router(result.router)
+app.include_router(evaluate.router)
 
 
 @app.get("/healthz")
