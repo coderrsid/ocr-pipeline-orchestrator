@@ -116,24 +116,36 @@ Each row is a 50 jobs × 20 pages run; chaos_kill is from set 2, before fix roun
 
 ## Manual test: Redis restart mid-run (G4)
 
-This test is not automated. It was run on 2026-12-14 against the stack at commit a8517f3:
+This test is not automated. Each run used:
 
 ```
 .venv/bin/python -m bench.run --jobs 10 --pages 20 --out rr.json &
 sleep 12; docker compose restart redis
 ```
 
-**What happened:**
+**Run 1 (2026-12-14, commit a8517f3, before the fix).**
+- Server side, no work was lost. 48 page tasks failed their commit and stayed pending. The janitor reclaimed them about 30 s later. The mock reported `dup_keys 0` and `max_computed_per_key 1`, and all 10 jobs completed 20/20.
+- Client side, every open SSE stream dropped. The api answered **HTTP 500** to the reattaches, so the client gave up and counted all 10 jobs as unhandled.
 
-- **Server side, no work was lost.**
-  - Redis came back healthy with AOF enabled (`aof_last_write_status:ok`).
-  - In-flight commits failed with `ConnectionError`, and 48 page tasks were left pending (`page_task_error_left_pending`). The mover and the read loops logged errors, two loops restarted under supervision, and both worker containers stayed up.
-  - About 30 s later, the janitor reclaimed all 48 entries (2 + 8 + 6 + 32) and re-sent them.
-  - The mock answered from its idempotency cache. The final mock `/stats`: `computed_total 400` for 10 × 20 × 2 keys, `max_computed_per_key 1`, `dup_keys 0`, and 418 HTTP calls.
-  - All 10 jobs reached `COMPLETED` with 20/20 pages final and 0 low-confidence pages.
-  - Nothing visible fell inside the ≤ 1 s AOF loss window. Any commit lost there would be redone the same way.
-- **Client side, the streams broke.**
-  - Every open SSE stream dropped. The benchmark client reattached with `Last-Event-ID` (10 reattaches), but the api answered **HTTP 500** while Redis was restarting. The client gave up and counted the 10 jobs as unhandled after 10.9 s.
-  - A client that retries the reattach with a backoff is expected to get the full replay, since `ev:{job}` is durable. This was not exercised.
-  - **Known gap:** the api surfaces a Redis outage as 500 instead of 503 with `Retry-After`.
-  - Recovery latency is bounded by the janitor's 30 s idle threshold.
+**The fix.**
+- The api maps every Redis `ConnectionError` (which includes `BusyLoadingError` during AOF replay) and `TimeoutError` to **503 + `Retry-After: 1`**. Clients already retry that.
+- A worker loop re-drains its own pending list on the first good read after a Redis error, whether its read failed or a page task's commit did. Pending pages no longer wait for the 30 s janitor.
+
+**Run 2 (2026-12-14, after the fix).** Two runs were made after the fix.
+- An intermediate build triggered the re-drain only on a read error. It still completed 10/10, but worker-1's VLM loop never saw a read error, so its 25 pages waited about 30 s for the janitor: wall 55.5 s.
+- The final build gave these results:
+  - **10/10 jobs completed, 0 degraded, 0 unhandled.**
+  - **Wall time 26.3 s.**
+  - **No duplicate work:** `dup_keys 0`, `max_computed_per_key 1`, 400 computed and 414 HTTP calls.
+  - **Peak memory:** 342 MB RSS.
+  - **Recovery timeline:**
+    - Redis restarted at 06:02:01.
+    - 46 VLM tasks failed their commit (24 on worker-1, 22 on worker-2) and stayed pending.
+    - Both VLM loops re-drained them at 06:02:07.5–07.9, about 6–7 s later. The wait is the read-retry backoff, AOF replay, and a full slot set draining first.
+    - The janitor claimed nothing.
+  - **What the client saw:** all 10 open SSE streams broke mid-body. The api logs one `Exception in ASGI application` per stream, because headers were already sent, so no 503 is possible there. The client reattached all 10 with `Last-Event-ID` and got the full replay.
+  - **The 503 path in this run:** Redis was back within about 1 s, so no reattach hit it (`retry_after_waits 0`).
+  - **The 503 path checked directly:** with `docker compose stop redis`, `GET /jobs/x/events`, `GET /jobs/x/result` and `POST /jobs` each returned `503` with `retry-after: 1`. After `docker compose start redis`, they returned 404 again.
+  - **Admission counters** were back at 0/0 afterwards.
+
+**What remains.** A mid-stream break is still a dropped TCP stream plus a server traceback, not a clean SSE end; the client recovers by reattaching. Redis itself is still a single point of failure, and the production path is replicas (ARCHITECTURE §4).

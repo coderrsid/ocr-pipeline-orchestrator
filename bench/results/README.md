@@ -24,5 +24,6 @@ Every 50 × 20 run on the final tuned code. The load runs in-network; memory is 
 - **Met in every run:** peak memory < 500 MB (both RSS and cgroup), 0 unhandled jobs, 0 duplicate keys, and the kill was effective. Accepted p95 is < 200 ms in every run.
 - **First-page p95 < 200 ms:** 5 of 9 plain runs. No set of 3 consecutive runs passes. Set 1 and set 2 each have one miss; set 3 has two.
 - **First-page max < 200 ms:** 3 of 9 plain runs.
+- **"1 degraded" in two plain runs is by design, not a bug.** The mock fails a VLM call at 5 %, seeded per `key:attempt`, and a page gets 3 VLM attempts. So P(fallback) = 0.05³ = 1.25 × 10⁻⁴ per page, or about 0.125 expected per 1,000-page run. That fits 2 of 12 runs.
 - **Chaos wall ≤ 125 s:** 0 of the 2 committed runs (125.9 and 128.2 s). Two uncommitted tuning runs on the same code gave 125.0 and 125.3 s.
 - **Cause:** the misses track host contention. This is a shared macOS host with a load average of 6-12. The mock call, the worker read lag and the token wait all inflate together; see `task-15-report.md`.

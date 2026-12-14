@@ -19,14 +19,8 @@ client ─POST /jobs (streamed)─▶ api ─spool─▶ /data/{job}.bin   (no f
 - **States.**
   - Job: `ACCEPTED → PROCESSING → COMPLETED | COMPLETED_DEGRADED`. There is no dropped state.
   - Page: `PENDING → LAYOUT_DONE → FINAL(vlm) | FINAL(fallback, low) | FAILED`.
-- **`commit.lua`** makes every transition in one atomic call:
-  - `XACKDEL`, then a CAS on the page state, so a duplicate commit is an acked no-op;
-  - store the result;
-  - `XADD` the next stage;
-  - `INCR seq` and `XADD ev:{job} {seq}-1`;
-  - advance `low_watermark`;
-  - on the last page, emit `job.completed`, release admission and set TTLs.
-- **Recovery.** Stable consumer names drain their own pending list first, resuming at the exact uncompleted page. The janitor reclaims entries idle > 30 s; after 5 reclaims a page goes to `q:dead`.
+- **`commit.lua`** makes every transition in one atomic call: `XACKDEL` then a CAS on the page state (a duplicate commit is an acked no-op), store the result, `XADD` the next stage, `INCR seq` + `XADD ev:{job} {seq}-1`, advance `low_watermark`; on the last page, `job.completed`, release admission, set TTLs.
+- **Recovery.** Stable consumer names drain their own pending list on start, and again on the first good read after a Redis error. The janitor reclaims entries idle > 30 s; after 5 reclaims a page goes to `q:dead` (`MAXLEN ~10000`).
 - **Model idempotency.** Each request carries `Idempotency-Key {job}:{page}:{stage}`, `X-Attempt` and `traceparent`. The mock caches successes and joins in-flight computations, so a re-send after SIGKILL computes nothing twice.
 - **Streaming (B3).** SSE `id` = `seq`. Every event starts with `low_watermark` and `window`; `Last-Event-ID` replays exactly. `job.accepted` is yielded from the handler.
 
@@ -64,10 +58,7 @@ Zhang-Shasha with path-strategy selection, a simplified APTED.
 - **Strategy choice.** It runs whichever decomposition is cheaper: left-path, or right-path (left-path on the mirrored trees). Ordered TED is mirror-invariant, which a test checks on 200 random pairs.
 - **Guard, before allocation:** n₁·n₂ ≤ 10⁶ cells per page pair (`MAX_CELLS`, ≤ 24 MB of tables: this bounds space); decomposition cost ≤ 2 × 10⁷ and cell-text Levenshtein work ≤ budget (bounds time). Else 422.
 - **Execution.** Small inputs inline; large ones in a one-worker process pool (30 s timeout).
-- **Measured** (`pytest tests/test_ted.py -s`; p99 of 50 runs, one timing at 500 nodes):
-  - 50 nodes: bushy 6.7 ms, chain 1.2 ms, caterpillar 4.9 ms, zigzag 32.3 ms.
-  - Caterpillar with 500 nodes: 183 ms, single timing. Plain Zhang-Shasha took 306 s on it in the POC.
-  - Zigzag from 200 nodes is refused by the guard.
+- **Measured** (`pytest tests/test_ted.py -s`, p99 of 50 runs): 50 nodes: bushy 6.7 ms, chain 1.2 ms, caterpillar 4.9 ms, zigzag 32.3 ms. Caterpillar 500: 183 ms (one timing; plain Zhang-Shasha 306 s in the POC). Zigzag ≥ 200 nodes is refused.
 
 ## 4. Trade-offs
 
@@ -77,19 +68,20 @@ Zhang-Shasha with path-strategy selection, a simplified APTED.
 | Effectively-once | At-least-once delivery; callee idempotency keys plus the commit CAS. The kill run computed 0 of 2,000 keys twice. | A call in flight at SIGKILL is re-sent once. |
 | Spool to disk, then count pages in a child process | The PDF xref is at the end. A killable, rlimited child stops a hostile file stalling the loop. | Streaming split for TIFF or linearized PDF is not built. |
 | FIFO plus a page-1 lane | Minimises mean job completion; small reorder window. Page 1 has priority at every gate. | A 100-page job delays others by about 10 s. The fix is fair queueing (§5). |
-| **Deviation:** page 1 gets one in-slot retry after a fast non-timeout failure | A seeded 5xx hit page 1 in 64% of runs, giving a 370–520 ms tail. New attempt and token, no held wait. | Breaks §11's "every retry via `q:delay`". |
-| **Deviation:** no-load RTT is the windowed p10, and retries are not sampled | Retries joining finished computations returned in ms and pinned the VLM limit to its floor. Chaos wall 157 → 125 s. | The 10 s window lets gradient2 ride out spikes up to about 10 s. A longer spike becomes the baseline. |
+| **Deviation:** page 1 gets one in-slot retry after a fast non-timeout failure | A seeded 5xx hit page 1 in 64% of runs (370–520 ms tail). | Breaks §11's "every retry via `q:delay`". |
+| **Deviation:** no-load RTT is the windowed p10; retries are not sampled | Retries joining finished computations returned in ms and pinned the VLM limit to its floor. Chaos wall 157 → 125 s. | A spike longer than the 10 s window becomes the baseline. |
 | **Deviation:** bucket recovery 3 s, not about 5 s | 5 s cost about 1 s per chaos run. | Risks a second 429. |
-| **Deviation:** 1 uvicorn process with 2 page-count children, not 2 processes | A second process cost about 130 MB. Task 15 A/B: accepted p95 55–81 ms against 67 ms with 2 processes. | Scale with API replicas. |
+| **Deviation:** 1 uvicorn process with 2 page-count children, not 2 processes | A second process cost ~130 MB for no gain (accepted p95 55–81 vs 67 ms). | Scale with API replicas. |
 | **Deviation:** 64 MiB byte budget; page 1 may pass an oversized hold only within a `max_slot_s` grace window | Bounds page bodies in flight without starving the oversized page. | The bound is twice the limit. |
-| **Deviation:** byte-bounded pikepdf LRU, httpx response cycle broken, `MALLOC_MMAP_THRESHOLD_` set | Bodies free on refcount and go back to the OS. The bigpdf worker fell from 375 to 195 MB. | Relies on glibc and httpx internals. |
-| `/evaluate` runs on request | Deterministic and stateless. | Next step: stream per-page metrics when ground truth arrives with the job. |
-| Redis is a single point of failure (G4) | AOF everysec loses at most about 1 s. Lost commits are redone, and idempotency keys block a second inference. Restart test: no work lost or computed twice, but SSE returns HTTP 500 until Redis is back (known gap), and pending pages wait ~30 s for the janitor. | Sentinel or Cluster with replicas. |
+| **Deviation:** byte-bounded pikepdf LRU, httpx response cycle broken, `MALLOC_MMAP_THRESHOLD_` set | Bodies free on refcount and go back to the OS (bigpdf worker 375 → 195 MB). | Relies on glibc and httpx internals. |
+| `/evaluate` runs on request | Stateless; buffered bodies capped at 40 MB in total (503 over it). The first call imports numpy/scipy on the loop (0.2–0.9 s, once). | Stream per-page metrics when ground truth arrives with the job. |
+| Redis is a single point of failure (G4) | AOF everysec loses ≤ ~1 s; lost commits are redone, idempotency keys block a second inference. Restart test (rev 4): nothing lost or computed twice; api 503 + `Retry-After` while down; SSE streams break and reattach by `Last-Event-ID`; pending pages resume in 6–7 s, not 30 s. | Sentinel or Cluster with replicas. |
+| Admission reservation can leak | The error-path release retries ~5 s across a Redis blip. An API SIGKILL between admit and commit (or a lost `EXEC` reply) still leaks ≤ 100 pages + the bytes; enough leaks mean 429 on every upload. Recover: `DEL ingest:reserved_pages ingest:reserved_bytes` with no upload in flight. | Per-upload lease keys with a TTL, or recount from live job hashes at startup. |
 | No job deadline (G5) | Admission bounds it: 5,000 pages ÷ 9.5 rps ≈ 9 min, plus page deadlines (layout 60 s, breaker 30 s). | Per-tenant SLA deadline. |
 | The job id is the capability token | Auth is a non-goal. | Production adds auth and principal-scoped idempotency keys. |
-| No Celery | `rate_limit` is per worker, not global; prefetch defeats backpressure; no asyncio, no atomic multi-key commit. | |
+| No Celery | `rate_limit` is per worker; prefetch defeats backpressure; no atomic multi-key commit. | |
 
-**POC lessons:** `to_thread` for sub-ms work convoys on the GIL (7 vs 124 ms); a queue-only priority lane gave an 860 ms first page (173 ms with priority at every gate); workers crashed on `BusyLoadingError` during AOF replay (now wait-for-`PING` plus restart).
+**POC lessons:** `to_thread` for sub-ms work convoys on the GIL (7 vs 124 ms); a queue-only priority lane gave an 860 ms first page (173 ms with priority at every gate).
 
 **Measured against the targets** (shared macOS host, Colima, 8 vCPU, load average 5.5–12.4):
 
@@ -106,8 +98,7 @@ The misses track host contention: under load the mock call rose 59 → 94 ms, re
 
 ## 5. Scale-out path
 
-- **Redis Cluster.** Hash-tag every per-job key on `{id}` (`job:{id}`, `page:{id}:n`, `seq:{id}`, `ev:{id}`) so each commit touches one slot. Split the commit into a per-job commit plus an **outbox** step that enqueues the next stage on per-shard streams. Put each endpoint bucket on its own slot.
+- **Redis Cluster.** Hash-tag per-job keys on `{id}` so each commit touches one slot; split the commit into a per-job commit plus an **outbox** step that enqueues on per-shard streams.
 - **Fairness.** Per-tenant weighted fair queueing (per-job streams on a ring, or a virtual-time ZSET with leases).
-- **Fewer VLM calls.** Skip the VLM on pages with a text layer; batch blocks from several pages per call.
+- **Fewer VLM calls.** Skip the VLM on pages with a text layer.
 - **Real model servers.** vLLM and SGLang are concurrency-bound, so the gradient limiter carries over.
-- **Observability.** OpenTelemetry exporter; `traceparent` already propagates.
