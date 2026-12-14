@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from redis.exceptions import ConnectionError as RedisConnectionError, ResponseError, TimeoutError as RedisTimeoutError
 
-from app.core import keys, log
+from app.core import keys, log, metrics
 from app.core.messages import PageMsg
 from app.core.redisx import connect
 from app.core.scripts import Scripts
@@ -59,6 +59,7 @@ class ConsumerLoop:
         self.inflight_ids: set[tuple[str, str]] = set()  # (stream, id): never two tasks for one message
         self.drained = asyncio.Event()  # set once run() has drained its own PEL; the janitor waits for it
         self.breaker = Breaker(settings.breaker_window, settings.breaker_fail_ratio, settings.breaker_open_s)
+        metrics.track(self)
 
     async def run(self):
         rr = await connect(self.redis_url, pool_size=1)  # dedicated socket: a blocked read holds it for 2 s
@@ -120,7 +121,9 @@ class ConsumerLoop:
         deadline = (read_at or time.monotonic()) + settings.max_slot_s
         try:
             msg = PageMsg.loads(raw)
-            log.bind(job_id=msg.job, page=msg.page, stage=msg.stage, attempt=msg.attempt, worker=settings.worker)
+            log.bind(trace_id=msg.trace, job_id=msg.job, page=msg.page, stage=msg.stage, attempt=msg.attempt,
+                     worker=settings.worker)
+            metrics.WORKER_LAG.observe(metrics.lag_s(mid))
             path = await self.r.hget(keys.job(msg.job), "path")
             try:
                 body = pages.extract(path, msg.page)  # ~ms, inline (§6)
@@ -131,6 +134,10 @@ class ConsumerLoop:
                 out = await self.call(msg, body, deadline)
                 if isinstance(out, Ok):
                     seq = await self.scripts.commit(msg, stream, mid, out.result)
+                    if seq >= 0:
+                        lat = metrics.lag_s(mid)
+                        metrics.PAGE_LATENCY.labels(msg.stage).observe(lat)
+                        log.get().info("page_done", latency_s=round(lat, 4))
                 else:
                     seq = await self.retry(msg, stream, mid, out)
             if seq >= 0:
@@ -177,6 +184,7 @@ class ConsumerLoop:
                 if not isinstance(out, RateLimited):
                     rtt = time.monotonic() - t0
                     break
+                metrics.RATELIMIT_429.labels(self.ep).inc()
                 await self.scripts.on_429(self.ep)
                 wait = min(out.retry_after_s, settings.max_429_wait_s)
                 if n == settings.max_429_streak or time.monotonic() + wait + call_s > deadline:
@@ -201,6 +209,7 @@ class ConsumerLoop:
         cfg = settings
         if isinstance(out, RateLimited):
             sec, us = await self.r.time()
+            metrics.RETRIES.labels(self.ep, "429_park").inc()
             await self.scripts.delay(msg, stream, mid, sec * 1000 + us // 1000 + int(cfg.defer_s * 1000))
             return -1
         async with self.r.pipeline(transaction=False) as p:
@@ -223,6 +232,7 @@ class ConsumerLoop:
                 return await self.give_up(msg, stream, mid, out.reason)
         if msg.stage == "layout" and now - int(first or now) >= cfg.layout_deadline_s * 1000:
             return await self.give_up(msg, stream, mid, "layout_deadline")
+        metrics.RETRIES.labels(self.ep, "breaker_open" if out is BREAKER_OPEN else out.reason).inc()
         await self.scripts.delay(replace(msg, attempt=attempt), stream, mid, now + int(wait_s * 1000))
         return -1
 
@@ -230,7 +240,10 @@ class ConsumerLoop:
         # layout → FAILED, VLM → low-confidence fallback on the stored layout result (§11)
         d = reason if dead else ""  # also record it in q:dead, atomically with the commit
         if msg.stage == "vlm":
-            return await self.scripts.commit(msg, stream, mid, {}, fallback=True, dead=d)
+            seq = await self.scripts.commit(msg, stream, mid, {}, fallback=True, dead=d)
+            if seq >= 0:
+                metrics.FALLBACK.inc()
+            return seq
         return await self.scripts.commit(msg, stream, mid, {"reason": reason}, failed=True, dead=d)
 
     async def cleanup_if_done(self, job: str, path: str | None):

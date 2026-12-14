@@ -29,7 +29,12 @@ services:
 
   api:
     <<: *app
-    command: uvicorn app.api.main:app --host 0.0.0.0 --port 8000 --workers 2 --loop uvloop --no-access-log
+    # 2 uvicorn processes: prometheus multiprocess dir, wiped on every container start
+    command: sh -c 'rm -rf /prom/* && exec uvicorn app.api.main:app --host 0.0.0.0 --port 8000 --workers 2 --loop uvloop --no-access-log'
+    environment:
+      <<: *env
+      PROMETHEUS_MULTIPROC_DIR: /prom
+    tmpfs: [/prom]
     ports: ["8000:8000"]
     restart: on-failure
     volumes: [data:/data]
@@ -43,6 +48,7 @@ services:
     environment:
       <<: *env
       WORKER: worker-1
+    ports: ["9101:9100"]
     volumes: [data:/data]
     depends_on:
       redis: {condition: service_healthy}
@@ -53,6 +59,7 @@ services:
     environment:
       <<: *env
       WORKER: worker-2
+    ports: ["9102:9100"]
 
   tests:
     <<: *app

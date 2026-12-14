@@ -4,6 +4,7 @@ import asyncio, os, random, time
 from collections import OrderedDict, Counter
 from typing import Literal
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from app.core import log
 from app.mock.content import layout_for, vlm_for, truth_for
 
 app = FastAPI()
@@ -55,6 +56,8 @@ class Reset(Response):
 async def handle(ep, req: Request):
     key = req.headers.get("idempotency-key", ""); attempt = req.headers.get("x-attempt", "0")
     calls[key] += 1
+    tp = req.headers.get("traceparent", "")
+    log.get().info("mock_call", ep=ep, key=key, attempt=attempt, trace_id=tp.split("-")[1] if tp.count("-") == 3 else "")
     m = chaos.get(ep)
     mode = m[0] if m and time.monotonic() < m[1] else None
     if mode in ("down", "vlm_down"):

@@ -1,4 +1,6 @@
 import logging
+import re
+import secrets
 import sys
 
 import structlog
@@ -16,6 +18,15 @@ structlog.configure(
     logger_factory=structlog.PrintLoggerFactory(file=sys.stdout),
     cache_logger_on_first_use=True,
 )
+
+
+_TP = re.compile(r"00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}")
+
+
+def trace_id_from(traceparent: str | None) -> str:
+    """The trace id of a valid W3C traceparent, else a fresh 16-byte id."""
+    m = _TP.fullmatch((traceparent or "").strip())
+    return m[1] if m and set(m[1]) != {"0"} and set(m[2]) != {"0"} else secrets.token_hex(16)
 
 
 def bind(**ctx):

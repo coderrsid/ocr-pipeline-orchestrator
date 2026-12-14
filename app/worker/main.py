@@ -1,6 +1,8 @@
 import asyncio
 
-from app.core import keys, log
+from prometheus_client import start_http_server
+
+from app.core import keys, log, metrics
 from app.core.redisx import connect
 from app.core.scripts import Scripts
 from app.core.settings import settings
@@ -22,9 +24,11 @@ async def build(redis_url: str = settings.redis_url):
 
 async def main():
     log.bind(worker=settings.worker)
-    loops, _ = await build()
+    loops, r = await build()
+    start_http_server(9100)  # this worker's /metrics (one process, no multiprocess mode)
     log.get().info("worker_ready")
-    tasks = [supervise("mover", lambda: mover(loops[0].scripts))]
+    tasks = [supervise("mover", lambda: mover(loops[0].scripts)),
+             supervise("metrics", lambda: metrics.sampler(r, loops[0].scripts))]
     for i, l in enumerate(loops):  # one janitor per loop (its streams, its slots); one spool sweep per worker
         tasks += [supervise(l.name, l.run), supervise(f"janitor-{l.name}", lambda l=l, i=i: janitor(l, spool=i == 0))]
     await asyncio.gather(*tasks)

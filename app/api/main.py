@@ -1,13 +1,15 @@
 from contextlib import asynccontextmanager
 
-from fastapi.responses import JSONResponse
+import time
+
+from fastapi.responses import JSONResponse, Response
 from fastapi import FastAPI, HTTPException, Request
 from redis.exceptions import ResponseError
 
 from app.api import evaluate, result, sse
 from app.api.ingest import ingest
 from app.api.pagecount import PageCounter
-from app.core import keys, redisx
+from app.core import keys, metrics, redisx
 from app.core.scripts import Scripts
 from app.core.settings import settings
 
@@ -48,12 +50,20 @@ async def healthz():
     return {"ok": True}
 
 
+@app.get("/metrics")
+async def prom():
+    body, ctype = metrics.render()
+    return Response(body, media_type=ctype)
+
+
 @app.post("/jobs", status_code=202)
 async def create_job(request: Request):
+    t0 = time.perf_counter()
     job = await ingest(request)
     if "text/event-stream" in request.headers.get("accept", ""):
         resp = sse.open_stream(job.id, 0, job.accepted_event)
         if resp is None:  # job exists; client attaches later via GET /events
             return JSONResponse({"job_id": job.id}, 202, headers={"Retry-After": "1"})
+        metrics.TTFP.observe(time.perf_counter() - t0)  # job.accepted is the stream's first chunk, no Redis read
         return resp
     return {"job_id": job.id}

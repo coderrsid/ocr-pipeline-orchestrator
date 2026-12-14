@@ -1,5 +1,6 @@
 """Model HTTP client: one call → one Outcome. Never raises for transport or body problems."""
 import json
+import secrets
 from dataclasses import dataclass
 from typing import Literal
 
@@ -41,7 +42,8 @@ class ModelClient:
         try:
             resp = await self.http.post(
                 f"/v1/predict/{ep}", content=body, timeout=getattr(settings, f"{ep}_timeout_s"),
-                headers={"Idempotency-Key": f"{msg.job}:{msg.page}:{msg.stage}", "X-Attempt": str(msg.attempt)})
+                headers={"Idempotency-Key": f"{msg.job}:{msg.page}:{msg.stage}", "X-Attempt": str(msg.attempt),
+                         "traceparent": f"00-{msg.trace or secrets.token_hex(16)}-{secrets.token_hex(8)}-01"})
         except httpx.TimeoutException:
             return Failed("timeout")
         except httpx.TransportError:  # includes RemoteProtocolError (connection reset mid-response)

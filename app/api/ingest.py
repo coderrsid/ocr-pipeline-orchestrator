@@ -11,7 +11,7 @@ from python_multipart.multipart import MultipartParser, parse_options_header
 from redis.exceptions import WatchError
 
 from app.api.pagecount import PageCountBusy, PageCountError
-from app.core import keys
+from app.core import keys, log
 from app.core.messages import PageMsg
 from app.core.settings import settings as cfg  # tests swap this module attribute
 
@@ -142,6 +142,8 @@ async def ingest(request: Request) -> Job:
         raise HTTPException(429, "ingest budget full", headers={"Retry-After": "2"})
     held_pages, held_bytes, committed = cfg.max_pages, nbytes, False
     jid = uuid.uuid4().hex
+    trace = log.trace_id_from(request.headers.get("traceparent"))
+    log.bind(trace_id=trace, job_id=jid)  # this request's task context only
     path = os.path.join(cfg.data_dir, f"{jid}.bin")
     sink = None
     try:
@@ -173,7 +175,7 @@ async def ingest(request: Request) -> Job:
         await scripts.release(cfg.max_pages - total, nbytes - sink.n)  # keep what the job really uses
         held_pages, held_bytes = total, sink.n
 
-        event = {"event": "job.accepted", "seq": 0, "job_id": jid, "total_pages": total,
+        event = {"event": "job.accepted", "seq": 0, "job_id": jid, "trace_id": trace, "total_pages": total,
                  "low_watermark": 0, "window": [1, 0]}
         now = int(time.time() * 1000)
         async with r.pipeline(transaction=True) as p:
@@ -185,11 +187,11 @@ async def ingest(request: Request) -> Job:
                 p.set(keys.idem(ikey), jid, ex=86400)
             p.hset(keys.job(jid), mapping={
                 "id": jid, "path": path, "mime": sink.kind, "status": "ACCEPTED", "created_ms": now,
-                "trace_id": "", "total_pages": total, "low_watermark": 0, "pages_final": 0, "pages_failed": 0,
+                "trace_id": trace, "total_pages": total, "low_watermark": 0, "pages_final": 0, "pages_failed": 0,
                 "pages_low_conf": 0, "max_page_seen": 0, "reserved_bytes": sink.n})
             for i in range(1, total + 1):
                 p.hset(keys.page(jid, i), mapping={"state": "PENDING"})
-                msg = PageMsg(jid, i, total, "layout", 0, "")
+                msg = PageMsg(jid, i, total, "layout", 0, trace)
                 p.xadd(keys.Q_LAYOUT_HI if i == 1 else keys.Q_LAYOUT, {"m": msg.dumps()})
             p.xadd(keys.ev(jid), {"e": json.dumps(event, separators=(",", ":"))}, id="0-1")
             try:
@@ -200,6 +202,7 @@ async def ingest(request: Request) -> Job:
                     raise HTTPException(409, "idempotency key raced; retry") from None
                 return await _existing(r, won)
         committed = True
+        log.get().info("job_accepted", total_pages=total)
         return Job(jid, total, path, event)
     finally:
         if not committed:
