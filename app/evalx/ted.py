@@ -8,7 +8,7 @@ of keyroots, so its work is exactly cost_left(T1) * cost_left(T2), where cost_le
 subtree sizes of T's keyroots. A tree whose left paths are short (a "caterpillar": a leaf hung on the left
 of every spine node) makes that quartic -- 306 s at 500 nodes in the spike. Ordered TED is unchanged when
 both trees are mirrored, so mirroring is the right-path decomposition for free: we price both sides in O(n)
-(`cost`) and run the cheaper one (caterpillar 500: 306 s -> under 0.1 s).
+(`cost`) and run the cheaper one (caterpillar 500: 306 s -> ~0.2 s).
 
 Guard. Before any table is allocated, `distance` raises TooExpensive when
   - the cheaper decomposition exceeds `budget` DP cells (default 2e7): shapes bad on both sides, e.g. a

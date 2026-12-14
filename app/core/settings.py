@@ -58,7 +58,7 @@ class Settings:
     eval_budget: float = 2e8  # /evaluate: max estimated work (DP cells + text-Levenshtein steps) per request
     eval_timeout_s: float = 30.0  # /evaluate pool call; on timeout the pool is killed and the client gets 503
     pagecount_children: int = 2  # per API process; counts are serialised per child (§17: ~37 MB each)
-    pagecount_max_waiters: int = 64  # per API process; the 2 s lock wait is the head-of-line bound
+    pagecount_max_waiters: int = 64  # per child (so 2 x 64 per API process); the 2 s lock wait is the head-of-line bound
 
 
 def load() -> Settings:

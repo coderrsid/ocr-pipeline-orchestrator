@@ -13,7 +13,7 @@ from app.worker.recovery import janitor, supervise
 
 async def build(redis_url: str = settings.redis_url):
     """The three loops of one worker (§9.2: page 1's lane has its own loop, slots and token reserve)."""
-    r = await connect(redis_url, pool_size=128, warm=32, wait_s=5)  # shared by up to 112 page tasks
+    r = await connect(redis_url, pool_size=128, warm=32, wait_s=5)  # shared by up to 128 page tasks (32+64+32) + mover/sampler/janitors
     s = Scripts(r)
     lim = lambda t: GradientLimiter(*t[:3], tolerance=t[3])
     budget = ByteBudget(settings.worker_inflight_bytes, settings.max_slot_s)
