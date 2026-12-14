@@ -132,7 +132,7 @@ sleep 12; docker compose restart redis
 - A worker loop re-drains its own pending list on the first good read after a Redis error, whether its read failed or a page task's commit did. Pending pages no longer wait for the 30 s janitor.
 
 **Run 2 (2026-12-14, after the fix).** Two runs were made after the fix.
-- An intermediate build triggered the re-drain only on a read error. It still completed 10/10, but worker-1's VLM loop never saw a read error, so its 25 pages waited about 30 s for the janitor: wall 55.5 s.
+- An intermediate build triggered the re-drain only on a read error. It still completed 10/10, but worker-1's VLM loop never saw a read error, so its 25 pending pages waited for the janitor (20 claimed at +29 s, 4 at +39 s): wall 55.5 s.
 - The final build gave these results:
   - **10/10 jobs completed, 0 degraded, 0 unhandled.**
   - **Wall time 26.3 s.**
@@ -144,8 +144,8 @@ sleep 12; docker compose restart redis
     - Both VLM loops re-drained them at 06:02:07.5–07.9, about 6–7 s later. The wait is the read-retry backoff, AOF replay, and a full slot set draining first.
     - The janitor claimed nothing.
   - **What the client saw:** all 10 open SSE streams broke mid-body. The api logs one `Exception in ASGI application` per stream, because headers were already sent, so no 503 is possible there. The client reattached all 10 with `Last-Event-ID` and got the full replay.
-  - **The 503 path in this run:** Redis was back within about 1 s, so no reattach hit it (`retry_after_waits 0`).
-  - **The 503 path checked directly:** with `docker compose stop redis`, `GET /jobs/x/events`, `GET /jobs/x/result` and `POST /jobs` each returned `503` with `retry-after: 1`. After `docker compose start redis`, they returned 404 again.
+  - **The 503 path in this run:** Redis was back before any client reattached, so no reattach hit it (`retry_after_waits 0`).
+  - **The 503 path checked directly:** with `docker compose stop redis`, `GET /jobs/x/events`, `GET /jobs/x/result` and `POST /jobs` each returned `503` with `retry-after: 1`. After `docker compose start redis`, the events route returned 404 again (the other two were not rechecked).
   - **Admission counters** were back at 0/0 afterwards.
 
 **What remains.** A mid-stream break is still a dropped TCP stream plus a server traceback, not a clean SSE end; the client recovers by reattaching. Redis itself is still a single point of failure, and the production path is replicas (ARCHITECTURE §4).
