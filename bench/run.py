@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -58,43 +59,58 @@ def containers() -> dict:
 
 
 class MemorySampler:
-    """One thread per container so each is sampled every SAMPLE_S despite docker exec latency."""
+    """Every SAMPLE_S tick reads all containers at once (parallel docker exec), so per-tick sums are simultaneous:
+    peak_total_mb is the max over ticks of that sum; sum_of_peaks_mb adds per-container peaks taken at
+    different times (an upper bound)."""
 
     def __init__(self, ctrs: dict):
-        self.ctrs, self.peak, self.stop = ctrs, {s: [0.0, 0.0, 0.0] for s in ctrs}, threading.Event()
-        self.t0 = time.monotonic()
-        self.threads = [threading.Thread(target=self._loop, args=(s,), daemon=True) for s in ctrs]
+        self.ctrs, self.stop, self.t0 = ctrs, threading.Event(), time.monotonic()
+        self.peak = {s: {"rss": 0.0, "cgroup": 0.0, "cgroup_peak_at_s": 0.0} for s in ctrs}
+        self.total = {"rss": 0.0, "cgroup": 0.0, "cgroup_peak_at_s": 0.0}
+        self.ticks = 0
+        self.thread = threading.Thread(target=self._loop, daemon=True)
 
-    def _loop(self, svc):
+    def _loop(self):
         while not self.stop.is_set():
-            lines = docker("exec", self.ctrs[svc], "sh", "-c", MEM_CMD).stdout.split()
-            if len(lines) == 2 and lines[0].isdigit() and lines[1].isdigit():  # absent while killed
-                p = self.peak[svc]
-                rss, cg = int(lines[1]) / 1024, int(lines[0]) / 2**20
-                if cg > p[1]:
-                    p[2] = time.monotonic() - self.t0
-                p[0], p[1] = max(p[0], rss), max(p[1], cg)
-            self.stop.wait(SAMPLE_S)
+            start = time.monotonic()
+            procs = {s: subprocess.Popen(["docker", "exec", c, "sh", "-c", MEM_CMD], stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, text=True) for s, c in self.ctrs.items()}
+            at, tick = start - self.t0, {"rss": 0.0, "cgroup": 0.0}
+            for svc, pr in procs.items():
+                lines = pr.communicate()[0].split()
+                if not (len(lines) == 2 and lines[0].isdigit() and lines[1].isdigit()):
+                    continue  # container down (killed): it holds no memory this tick
+                rss, cg, pk = int(lines[1]) / 1024, int(lines[0]) / 2**20, self.peak[svc]
+                if cg > pk["cgroup"]:
+                    pk["cgroup_peak_at_s"] = at
+                pk["rss"], pk["cgroup"] = max(pk["rss"], rss), max(pk["cgroup"], cg)
+                tick["rss"] += rss; tick["cgroup"] += cg
+            if tick["cgroup"] > self.total["cgroup"]:
+                self.total["cgroup_peak_at_s"] = at
+            self.total["rss"], self.total["cgroup"] = (max(self.total["rss"], tick["rss"]),
+                                                       max(self.total["cgroup"], tick["cgroup"]))
+            self.ticks += 1
+            self.stop.wait(max(0.0, SAMPLE_S - (time.monotonic() - start)))
 
     def __enter__(self):
-        for t in self.threads:
-            t.start()
+        self.thread.start()
         return self
 
     def __exit__(self, *exc):
         self.stop.set()
-        for t in self.threads:
-            t.join()
+        self.thread.join()
 
     def result(self) -> dict:
-        return {"peak_mb": {s: {"rss": round(v[0]), "cgroup": round(v[1]), "cgroup_peak_at_s": round(v[2], 1)} for s, v in self.peak.items()},
-                "peak_total_mb": {"rss": round(sum(v[0] for v in self.peak.values())),
-                                  "cgroup": round(sum(v[1] for v in self.peak.values()))}}
+        r = lambda d: {k: round(v, 1) if k.endswith("_s") else round(v) for k, v in d.items()}  # noqa: E731
+        return {"peak_mb": {s: r(v) for s, v in self.peak.items()},
+                "peak_total_mb": r(self.total),
+                "sum_of_peaks_mb": {k: round(sum(v[k] for v in self.peak.values())) for k in ("rss", "cgroup")},
+                "memory_samples": self.ticks}
 
 
 def pct(xs, p):
     xs = sorted(x for x in xs if x is not None)
-    return round(xs[min(len(xs) - 1, int(len(xs) * p))], 1) if xs else None
+    return round(xs[max(0, math.ceil(len(xs) * p) - 1)], 1) if xs else None  # nearest rank
 
 
 def dist(xs, scale=1.0):
@@ -112,17 +128,33 @@ async def chaos(mock):
         log("chaos: vlm latency_spike x2.5 8 s")
 
 
-def kill_worker(ctr, at_s):
-    def go():
-        time.sleep(at_s)
-        docker("kill", "-s", "KILL", ctr)
-        log(f"kill: SIGKILL worker-1 at t+{at_s}s")
+class Killer(threading.Thread):
+    """SIGKILL worker-1 at t+at_s (t = construction), `docker start` it 3 s later; records what really happened."""
+
+    def __init__(self, ctr, at_s):
+        super().__init__(daemon=True)
+        self.ctr, self.at_s, self.t0 = ctr, at_s, time.monotonic()
+        self.info = {"kill_at_s": None, "restart_at_s": None, "running_after": False, "error": None}
+        self.start()
+
+    def run(self):
+        time.sleep(self.at_s)
+        k = docker("kill", "-s", "KILL", self.ctr)
+        if k.returncode:
+            self.info["error"] = f"docker kill failed: {k.stderr.strip()}"
+            log(f"kill: FAILED {self.info['error']}")
+            return
+        self.info["kill_at_s"] = round(time.monotonic() - self.t0, 1)
+        log(f"kill: SIGKILL worker-1 at t+{self.info['kill_at_s']}s")
         time.sleep(3)
-        docker("start", ctr)
-        log("kill: worker-1 started")
-    t = threading.Thread(target=go, daemon=True)
-    t.start()
-    return t
+        st = docker("start", self.ctr)
+        if st.returncode:
+            self.info["error"] = f"docker start failed: {st.stderr.strip()}"
+            log(f"kill: FAILED {self.info['error']}")
+            return
+        self.info["restart_at_s"] = round(time.monotonic() - self.t0, 1)
+        self.info["running_after"] = docker("inspect", "-f", "{{.State.Running}}", self.ctr).stdout.strip() == "true"
+        log(f"kill: worker-1 started at t+{self.info['restart_at_s']}s, running={self.info['running_after']}")
 
 
 async def load(n, pages, with_chaos) -> dict:
@@ -154,8 +186,8 @@ async def load(n, pages, with_chaos) -> dict:
         "jobs": {"completed": sum(1 for r in done if not r["degraded"]),
                  "degraded": sum(1 for r in done if r["degraded"]),
                  "unhandled": n - len(done)},
-        "retries": sum(r["retries"] for r in recs),  # client: 429/503 Retry-After + SSE reattaches
-        "reattaches": sum(r["reattach"] for r in recs),
+        "retry_after_waits": sum(r["retry_after_waits"] for r in recs),  # 429/503 (+Retry-After) then retried
+        "reattaches": sum(r["reattaches"] for r in recs),  # stream/connection lost, replayed via Last-Event-ID
         "max_buffered": max((r["max_buffered"] for r in recs), default=0),
         "served429": stats["served429"],
         "fallbacks": sum(r["fallbacks"] for r in recs),
@@ -182,7 +214,7 @@ def main():
     ctrs = containers() if has_docker else {}
     sampler = MemorySampler(ctrs) if ctrs else None
     with sampler or contextlib.nullcontext():
-        killer = kill_worker(ctrs["worker-1"], 30 if a.chaos else 20) if a.kill_worker else None
+        killer = Killer(ctrs["worker-1"], 30 if a.chaos else 20) if a.kill_worker else None
         if has_docker and not a.from_host:
             cmd = ["compose", "--profile", "tools", "run", "--rm", "-T", "bench", "python", "-m", "bench.run",
                    "--jobs", str(a.jobs), "--pages", str(a.pages)] + (["--chaos"] if a.chaos else [])
@@ -199,14 +231,24 @@ def main():
             killer.join()
     if sampler:
         out.update(sampler.result())
-        out["memory_note"] = ("peaks sampled every 250 ms per container while the load ran; rss = summed VmRSS "
-                              "(counts shared pages per process), cgroup = memory.current (includes page cache)")
-    if a.kill_worker:
-        out["kill_worker"] = f"worker-1 SIGKILLed at t+{30 if a.chaos else 20}s, restarted 3 s later"
+        out["memory_note"] = ("all containers sampled together every 250 ms while the load ran. peak_total_mb = max "
+                              "over ticks of the simultaneous sum; sum_of_peaks_mb = sum of per-container peaks "
+                              "taken at different times (upper bound). rss = summed VmRSS (counts shared pages "
+                              "once per process), cgroup = memory.current (includes page cache)")
+    if killer:
+        k = killer.info
+        # times are from before the load started (in-network: +container start), so kill_at_s < wall_s is
+        # conservative: the kill landed while at least one job was still running
+        k["effective"] = (k["error"] is None and k["kill_at_s"] is not None and k["kill_at_s"] < out["wall_s"]
+                          and k["running_after"])
+        out["kill_worker"] = k
+        out["kill_effective"] = k["effective"]
     text = json.dumps(out, indent=1)
     print(text)
     if a.out:
         Path(a.out).write_text(text + "\n")
+    if killer and not out["kill_effective"]:
+        sys.exit(f"kill not effective: {killer.info}")
 
 
 if __name__ == "__main__":

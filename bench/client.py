@@ -49,11 +49,17 @@ def _retry_after(resp) -> float:
 
 async def run_job(client: httpx.AsyncClient, api: str, body: bytes) -> dict:
     """Times are ms from the first request attempt (client-side clock), so retries count against TTFP."""
-    rec = {"accepted": None, "first_layout": None, "done": None, "page_ms": [], "retries": 0, "fallbacks": 0,
-           "degraded": False, "completed": False, "error": None, "max_buffered": 0, "reattach": 0}
+    rec = {"accepted": None, "first_layout": None, "done": None, "page_ms": [], "fallbacks": 0,
+           "degraded": False, "completed": False, "error": None, "max_buffered": 0,
+           "retry_after_waits": 0,  # 429/503 (or 202 without a stream slot): slept Retry-After, tried again
+           "reattaches": 0}  # connection failed or stream ended early: backoff, replay via Last-Event-ID
     t0 = time.perf_counter()
     ms = lambda: (time.perf_counter() - t0) * 1000  # noqa: E731
     job_id, last, asm = None, None, None
+
+    async def backoff():  # 0.25 s doubling to 2 s, so a dead api/worker can't burn the budget instantly
+        rec["reattaches"] += 1
+        await asyncio.sleep(min(2.0, 0.25 * 2 ** (rec["reattaches"] - 1)))
 
     async def consume(resp):
         nonlocal job_id, last, asm
@@ -81,7 +87,8 @@ async def run_job(client: httpx.AsyncClient, api: str, body: bytes) -> dict:
 
     try:
         while not rec["completed"]:
-            if rec["retries"] > MAX_RETRIES:
+            # failed attempts so far; the first attempt plus exactly MAX_RETRIES retries are allowed
+            if rec["retry_after_waits"] + rec["reattaches"] > MAX_RETRIES:
                 rec["error"] = "retries exhausted"
                 break
             if job_id is None:
@@ -93,29 +100,31 @@ async def run_job(client: httpx.AsyncClient, api: str, body: bytes) -> dict:
             try:
                 resp = await client.send(req, stream=True)
             except httpx.TransportError as e:
-                rec["retries"] += 1; rec["error"] = repr(e)
-                await asyncio.sleep(1)
+                rec["error"] = repr(e)
+                await backoff()
                 continue
+            streamed = False
             try:
                 ctype = resp.headers.get("content-type", "")
                 if resp.status_code in (429, 503):
-                    rec["retries"] += 1
+                    rec["retry_after_waits"] += 1
                     await asyncio.sleep(_retry_after(resp))
                 elif resp.status_code == 202 and "json" in ctype:  # job created, no stream slot: attach later
                     job_id = json.loads(await resp.aread())["job_id"]
-                    rec["retries"] += 1
+                    rec["retry_after_waits"] += 1
                     await asyncio.sleep(_retry_after(resp))
                 elif resp.status_code >= 400:
                     rec["error"] = f"HTTP {resp.status_code}: {(await resp.aread())[:200]!r}"
                     break
                 else:
+                    streamed = True
                     await consume(resp)
-                    if not rec["completed"]:
-                        rec["reattach"] += 1; rec["retries"] += 1
             except httpx.TransportError as e:  # stream cut mid-way: reattach
-                rec["reattach"] += 1; rec["retries"] += 1; rec["error"] = repr(e)
+                rec["error"] = repr(e)
             finally:
                 await resp.aclose()
+            if streamed and not rec["completed"]:
+                await backoff()
     except AssertionError as e:
         rec["error"] = f"ordering: {e}"
     if rec["completed"]:

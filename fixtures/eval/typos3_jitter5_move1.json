@@ -3,7 +3,18 @@
   "typo_rate": 0.03,
   "bbox_jitter_px": 5,
   "moved_nodes_per_page": 1,
-  "seed": 1
+  "seed": 1,
+  "moved_ids": [
+   [
+    "n8"
+   ],
+   [
+    "n5"
+   ],
+   [
+    "n1"
+   ]
+  ]
  },
  "predicted": {
   "type": "document",
@@ -15,11 +26,11 @@
     "children": [
      {
       "type": "heading",
-      "text": "Party Ibvoice Agreement",
+      "text": "Party Invonce pgreemvnt",
       "bbox": [
-       42,
-       36,
-       525,
+       41,
+       45,
+       518,
        31
       ],
       "children": [],
@@ -28,68 +39,32 @@
      {
       "type": "kv",
       "bbox": [
-       41,
-       85,
-       518,
-       27
-      ],
-      "children": [
-       {
-        "type": "key",
-        "text": "Party",
-        "bbox": [
-         38,
-         77,
-         199,
-         18
-        ],
-        "children": [],
-        "id": "n3"
-       },
-       {
-        "type": "value",
-        "text": "829",
-        "bbox": [
-         265,
-         77,
-         301,
-         27
-        ],
-        "children": [],
-        "id": "n4"
-       }
-      ],
-      "id": "n2"
-     },
-     {
-      "type": "kv",
-      "bbox": [
-       45,
-       146,
-       516,
-       17
+       36,
+       152,
+       525,
+       25
       ],
       "children": [
        {
         "type": "key",
         "text": "Account",
         "bbox": [
-         40,
-         152,
-         202,
-         18
+         44,
+         154,
+         204,
+         23
         ],
         "children": [],
         "id": "n9"
        },
        {
         "type": "value",
-        "text": "2246",
+        "text": "224g",
         "bbox": [
-         264,
-         147,
-         300,
-         21
+         263,
+         153,
+         298,
+         23
         ],
         "children": [],
         "id": "n10"
@@ -100,19 +75,91 @@
      {
       "type": "kv",
       "bbox": [
-       40,
-       188,
-       523,
+       35,
+       85,
+       518,
+       24
+      ],
+      "children": [
+       {
+        "type": "key",
+        "text": "Party",
+        "bbox": [
+         39,
+         77,
+         201,
+         25
+        ],
+        "children": [],
+        "id": "n3"
+       },
+       {
+        "type": "value",
+        "text": "829",
+        "bbox": [
+         259,
+         78,
+         300,
+         25
+        ],
+        "children": [],
+        "id": "n4"
+       }
+      ],
+      "id": "n2"
+     },
+     {
+      "type": "kv",
+      "bbox": [
+       41,
+       119,
+       525,
        20
       ],
       "children": [
        {
         "type": "key",
-        "text": "Account",
+        "text": "Term",
         "bbox": [
-         36,
-         187,
-         199,
+         43,
+         117,
+         204,
+         17
+        ],
+        "children": [],
+        "id": "n6"
+       },
+       {
+        "type": "value",
+        "text": "8720",
+        "bbox": [
+         260,
+         119,
+         305,
+         22
+        ],
+        "children": [],
+        "id": "n7"
+       }
+      ],
+      "id": "n5"
+     },
+     {
+      "type": "kv",
+      "bbox": [
+       43,
+       184,
+       524,
+       22
+      ],
+      "children": [
+       {
+        "type": "key",
+        "text": "Accoynt",
+        "bbox": [
+         43,
+         182,
+         201,
          17
         ],
         "children": [],
@@ -122,10 +169,10 @@
         "type": "value",
         "text": "1102",
         "bbox": [
-         255,
-         187,
-         303,
-         26
+         261,
+         186,
+         300,
+         23
         ],
         "children": [],
         "id": "n13"
@@ -136,20 +183,20 @@
      {
       "type": "kv",
       "bbox": [
-       38,
-       221,
+       40,
+       213,
        523,
-       20
+       25
       ],
       "children": [
        {
         "type": "key",
-        "text": "Pyice",
+        "text": "Priie",
         "bbox": [
-         38,
-         219,
-         195,
-         24
+         43,
+         222,
+         197,
+         18
         ],
         "children": [],
         "id": "n15"
@@ -158,10 +205,10 @@
         "type": "value",
         "text": "7803",
         "bbox": [
-         259,
-         223,
-         303,
-         26
+         265,
+         214,
+         296,
+         17
         ],
         "children": [],
         "id": "n16"
@@ -170,56 +217,20 @@
       "id": "n14"
      },
      {
-      "type": "kv",
-      "bbox": [
-       35,
-       115,
-       521,
-       22
-      ],
-      "children": [
-       {
-        "type": "key",
-        "text": "Tarm",
-        "bbox": [
-         37,
-         118,
-         203,
-         27
-        ],
-        "children": [],
-        "id": "n6"
-       },
-       {
-        "type": "value",
-        "text": "8720",
-        "bbox": [
-         263,
-         114,
-         304,
-         23
-        ],
-        "children": [],
-        "id": "n7"
-       }
-      ],
-      "id": "n5"
-     },
-     {
       "type": "list",
       "bbox": [
-       37,
-       256,
-       516,
-       59
+       42,
+       247,
+       519,
+       58
       ],
       "children": [
        {
         "type": "item",
         "text": "item invoice notice date",
         "bbox": [
-         37,
-         255,
+         41,
+         247,
          518,
          15
         ],
@@ -230,22 +241,22 @@
         "type": "item",
         "text": "clause total amount price",
         "bbox": [
-         43,
-         273,
-         524,
-         15
+         36,
+         271,
+         519,
+         17
         ],
         "children": [],
         "id": "n19"
        },
        {
         "type": "item",
-        "text": "item price agreemevt invohce",
+        "text": "itbm price agreement invuich",
         "bbox": [
-         43,
-         290,
-         520,
-         18
+         40,
+         296,
+         517,
+         20
         ],
         "children": [],
         "id": "n20"
@@ -265,10 +276,10 @@
       "type": "heading",
       "text": "Agreement Agreement Date",
       "bbox": [
-       41,
-       41,
-       517,
-       30
+       42,
+       37,
+       524,
+       33
       ],
       "children": [],
       "id": "n1"
@@ -276,56 +287,20 @@
      {
       "type": "kv",
       "bbox": [
-       37,
-       147,
-       519,
-       21
-      ],
-      "children": [
-       {
-        "type": "key",
-        "text": "Price",
-        "bbox": [
-         38,
-         150,
-         202,
-         27
-        ],
-        "children": [],
-        "id": "n9"
-       },
-       {
-        "type": "value",
-        "text": "5894",
-        "bbox": [
-         255,
-         147,
-         303,
-         22
-        ],
-        "children": [],
-        "id": "n10"
-       }
-      ],
-      "id": "n8"
-     },
-     {
-      "type": "kv",
-      "bbox": [
-       39,
-       85,
-       520,
-       19
+       36,
+       82,
+       515,
+       23
       ],
       "children": [
        {
         "type": "key",
         "text": "Date",
         "bbox": [
-         35,
-         84,
-         205,
-         23
+         40,
+         78,
+         204,
+         26
         ],
         "children": [],
         "id": "n3"
@@ -334,10 +309,10 @@
         "type": "value",
         "text": "109",
         "bbox": [
-         256,
+         258,
          86,
-         303,
-         26
+         296,
+         21
         ],
         "children": [],
         "id": "n4"
@@ -348,20 +323,56 @@
      {
       "type": "kv",
       "bbox": [
-       42,
-       114,
-       521,
-       22
+       41,
+       147,
+       516,
+       24
+      ],
+      "children": [
+       {
+        "type": "key",
+        "text": "Price",
+        "bbox": [
+         41,
+         153,
+         199,
+         25
+        ],
+        "children": [],
+        "id": "n9"
+       },
+       {
+        "type": "value",
+        "text": "5894",
+        "bbox": [
+         255,
+         145,
+         295,
+         21
+        ],
+        "children": [],
+        "id": "n10"
+       }
+      ],
+      "id": "n8"
+     },
+     {
+      "type": "kv",
+      "bbox": [
+       40,
+       115,
+       524,
+       25
       ],
       "children": [
        {
         "type": "key",
         "text": "Tax",
         "bbox": [
-         43,
-         114,
-         199,
-         21
+         35,
+         115,
+         195,
+         26
         ],
         "children": [],
         "id": "n6"
@@ -370,10 +381,10 @@
         "type": "value",
         "text": "4770",
         "bbox": [
-         265,
+         255,
          114,
-         295,
-         18
+         298,
+         26
         ],
         "children": [],
         "id": "n7"
@@ -385,28 +396,28 @@
       "type": "table",
       "bbox": [
        44,
-       187,
+       184,
        522,
-       77
+       73
       ],
       "children": [
        {
         "type": "row",
         "bbox": [
-         38,
-         181,
-         523,
-         19
+         40,
+         185,
+         516,
+         20
         ],
         "children": [
          {
           "type": "cell",
-          "text": "account lccounx",
+          "text": "account account",
           "bbox": [
-           40,
-           188,
-           257,
-           28
+           36,
+           183,
+           256,
+           26
           ],
           "children": [],
           "id": "n13"
@@ -415,10 +426,10 @@
           "type": "cell",
           "text": "account tax",
           "bbox": [
-           295,
-           189,
-           258,
-           23
+           298,
+           184,
+           256,
+           27
           ],
           "children": [],
           "id": "n14"
@@ -429,19 +440,19 @@
        {
         "type": "row",
         "bbox": [
-         43,
+         44,
          212,
          524,
-         28
+         20
         ],
         "children": [
          {
           "type": "cell",
-          "text": "tax price",
+          "text": "tix priae",
           "bbox": [
-           43,
-           212,
-           259,
+           40,
+           210,
+           262,
            21
           ],
           "children": [],
@@ -449,12 +460,12 @@
          },
          {
           "type": "cell",
-          "text": "price seavice",
+          "text": "price service",
           "bbox": [
-           297,
-           204,
-           263,
-           24
+           304,
+           207,
+           257,
+           22
           ],
           "children": [],
           "id": "n17"
@@ -465,10 +476,10 @@
        {
         "type": "row",
         "bbox": [
-         40,
-         231,
-         517,
-         27
+         37,
+         235,
+         515,
+         24
         ],
         "children": [
          {
@@ -476,9 +487,9 @@
           "text": "date due",
           "bbox": [
            39,
-           230,
-           260,
-           20
+           233,
+           263,
+           21
           ],
           "children": [],
           "id": "n19"
@@ -487,10 +498,10 @@
           "type": "cell",
           "text": "due tax",
           "bbox": [
-           296,
-           237,
-           264,
-           29
+           301,
+           235,
+           259,
+           27
           ],
           "children": [],
           "id": "n20"
@@ -503,12 +514,12 @@
      },
      {
       "type": "paragraph",
-      "text": "due igem clause price account account clause amount item price amount nerm account payment prick balance",
+      "text": "dul item cxause price rccount account clause amount item price amount term account payment price balance",
       "bbox": [
-       42,
-       264,
-       519,
-       38
+       43,
+       269,
+       516,
+       45
       ],
       "children": [],
       "id": "n21"
@@ -524,20 +535,20 @@
      {
       "type": "kv",
       "bbox": [
-       39,
-       86,
-       520,
-       20
+       41,
+       78,
+       518,
+       26
       ],
       "children": [
        {
         "type": "key",
-        "text": "Notice",
+        "text": "Notite",
         "bbox": [
-         44,
-         84,
-         204,
-         19
+         43,
+         81,
+         205,
+         27
         ],
         "children": [],
         "id": "n3"
@@ -546,10 +557,10 @@
         "type": "value",
         "text": "2278",
         "bbox": [
-         264,
-         83,
+         263,
+         87,
          300,
-         23
+         25
         ],
         "children": [],
         "id": "n4"
@@ -560,10 +571,10 @@
      {
       "type": "kv",
       "bbox": [
-       39,
-       114,
-       523,
-       20
+       40,
+       111,
+       516,
+       24
       ],
       "children": [
        {
@@ -571,9 +582,9 @@
         "text": "Agreement",
         "bbox": [
          43,
-         117,
-         197,
-         24
+         111,
+         199,
+         27
         ],
         "children": [],
         "id": "n6"
@@ -582,10 +593,10 @@
         "type": "value",
         "text": "9514",
         "bbox": [
-         263,
-         121,
-         300,
-         24
+         262,
+         120,
+         303,
+         23
         ],
         "children": [],
         "id": "n7"
@@ -595,12 +606,12 @@
      },
      {
       "type": "heading",
-      "text": "Term Party Account",
+      "text": "Tegm Party Account",
       "bbox": [
        37,
-       35,
-       515,
-       34
+       43,
+       520,
+       32
       ],
       "children": [],
       "id": "n1"
@@ -608,20 +619,20 @@
      {
       "type": "kv",
       "bbox": [
-       42,
-       153,
-       515,
-       21
+       39,
+       147,
+       522,
+       26
       ],
       "children": [
        {
         "type": "key",
         "text": "Due",
         "bbox": [
-         41,
-         155,
-         199,
-         26
+         45,
+         151,
+         204,
+         23
         ],
         "children": [],
         "id": "n9"
@@ -630,10 +641,10 @@
         "type": "value",
         "text": "8283",
         "bbox": [
-         265,
+         256,
          152,
-         295,
-         19
+         298,
+         27
         ],
         "children": [],
         "id": "n10"
@@ -644,20 +655,20 @@
      {
       "type": "kv",
       "bbox": [
-       41,
-       189,
-       517,
-       27
+       45,
+       183,
+       525,
+       17
       ],
       "children": [
        {
         "type": "key",
         "text": "Party",
         "bbox": [
-         42,
-         183,
-         202,
-         19
+         37,
+         180,
+         204,
+         17
         ],
         "children": [],
         "id": "n12"
@@ -666,10 +677,10 @@
         "type": "value",
         "text": "1002",
         "bbox": [
-         256,
-         188,
-         295,
-         22
+         263,
+         183,
+         297,
+         24
         ],
         "children": [],
         "id": "n13"
@@ -680,32 +691,32 @@
      {
       "type": "kv",
       "bbox": [
-       43,
-       216,
-       520,
-       25
+       39,
+       220,
+       517,
+       24
       ],
       "children": [
        {
         "type": "key",
         "text": "Due",
         "bbox": [
-         45,
-         217,
-         205,
-         17
+         44,
+         219,
+         196,
+         22
         ],
         "children": [],
         "id": "n15"
        },
        {
         "type": "value",
-        "text": "m42",
+        "text": "142",
         "bbox": [
-         260,
-         222,
-         304,
-         18
+         257,
+         214,
+         301,
+         27
         ],
         "children": [],
         "id": "n16"
@@ -716,31 +727,31 @@
      {
       "type": "list",
       "bbox": [
-       44,
-       254,
-       518,
-       56
+       39,
+       256,
+       519,
+       58
       ],
       "children": [
        {
         "type": "item",
         "text": "tax price term item",
         "bbox": [
-         37,
-         254,
-         524,
-         25
+         41,
+         255,
+         521,
+         17
         ],
         "children": [],
         "id": "n18"
        },
        {
         "type": "item",
-        "text": "item tayment servicp due",
+        "text": "item payment service due",
         "bbox": [
-         40,
-         277,
-         524,
+         37,
+         276,
+         519,
          22
         ],
         "children": [],
@@ -750,10 +761,10 @@
         "type": "item",
         "text": "clause payment account price",
         "bbox": [
-         41,
+         39,
          288,
-         518,
-         24
+         524,
+         17
         ],
         "children": [],
         "id": "n20"
@@ -1529,28 +1540,28 @@
  },
  "expected_ranges": {
   "cer": [
-   0.01,
-   0.35
+   0.023596,
+   0.183521
   ],
   "wer": [
-   0.05,
-   0.5
+   0.124138,
+   0.321839
   ],
   "iou.mean": [
-   0.6,
-   0.97
+   0.75998,
+   0.779981
   ],
   "iou.f1": [
-   0.8,
+   0.95082,
    1
   ],
-  "teds": [
-   0.8,
-   0.995
-  ],
   "teds_s": [
-   0.8,
-   0.995
+   0.78125,
+   0.984375
+  ],
+  "teds": [
+   0.765625,
+   0.984375
   ]
  }
 }

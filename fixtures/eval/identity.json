@@ -3,7 +3,12 @@
   "typo_rate": 0.0,
   "bbox_jitter_px": 0,
   "moved_nodes_per_page": 0,
-  "seed": 0
+  "seed": 0,
+  "moved_ids": [
+   [],
+   [],
+   []
+  ]
  },
  "predicted": {
   "type": "document",
@@ -1529,27 +1534,27 @@
  },
  "expected_ranges": {
   "cer": [
-   0,
-   0
+   0.0,
+   0.0
   ],
   "wer": [
-   0,
-   0
+   0.0,
+   0.0
   ],
   "iou.mean": [
-   1,
-   1
+   0.999999,
+   1.0
   ],
   "iou.f1": [
-   1,
-   1
-  ],
-  "teds": [
-   1,
+   1.0,
    1
   ],
   "teds_s": [
-   1,
+   1.0,
+   1
+  ],
+  "teds": [
+   1.0,
    1
   ]
  }
