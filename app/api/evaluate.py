@@ -1,5 +1,6 @@
 """POST /evaluate {predicted, ground_truth} (spec §14): small requests inline, large ones in a 1-worker pool."""
 import asyncio
+import concurrent.futures
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -16,6 +17,7 @@ cfg = settings
 MAX_BODY = 20 * 1024 * 1024
 BIG_BODY = 1024 * 1024  # larger bodies are parsed in the pool, not on the event loop
 INLINE_COST = 2e5
+ACQUIRE_S = 0.1  # wait for the pool slot; busy -> 503
 _pool: ProcessPoolExecutor | None = None
 _sem: asyncio.Semaphore | None = None
 
@@ -27,10 +29,14 @@ def get_pool():
     return _pool
 
 
-def shutdown_pool():
-    """Drop the pool without waiting and kill its worker(s): a stuck evaluation must not outlive its request."""
+def shutdown_pool(only=None):
+    """Drop the pool without waiting and kill its worker(s): a stuck evaluation must not outlive its request.
+    `only`: act only if it is still the current pool (a late failure must not kill a newer healthy one)."""
     global _pool
-    pool, _pool = _pool, None
+    pool = _pool
+    if only is not None and only is not pool:
+        return
+    _pool = None
     if pool is not None:
         procs = list(getattr(pool, "_processes", {}).values())
         pool.shutdown(wait=False, cancel_futures=True)
@@ -41,7 +47,7 @@ def shutdown_pool():
 def get_sem():
     global _sem
     if _sem is None:
-        _sem = asyncio.Semaphore(2)
+        _sem = asyncio.Semaphore(1)  # = pool size, so wait_for below measures run time, never queue time
     return _sem
 
 
@@ -76,15 +82,20 @@ def _reply(out: tuple):
 async def _in_pool(raw: bytes):
     sem = get_sem()
     try:
-        await asyncio.wait_for(sem.acquire(), 0.1)
+        await asyncio.wait_for(sem.acquire(), ACQUIRE_S)
     except asyncio.TimeoutError:
         return _busy()
+    pool = get_pool()
     try:
         out = await asyncio.wait_for(
-            asyncio.get_running_loop().run_in_executor(get_pool(), score.run_bytes, raw), cfg.eval_timeout_s)
+            asyncio.get_running_loop().run_in_executor(pool, score.run_bytes, raw), cfg.eval_timeout_s)
     except (asyncio.TimeoutError, BrokenProcessPool):
-        shutdown_pool()  # a fresh pool on the next request
+        shutdown_pool(pool)  # a fresh pool on the next request
         return _busy()
+    except (asyncio.CancelledError, concurrent.futures.CancelledError):
+        if asyncio.current_task().cancelling():
+            raise  # the request itself was cancelled (client gone)
+        return _busy()  # the future was cancelled by a pool shutdown
     finally:
         sem.release()
     return _reply(out)

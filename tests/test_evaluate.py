@@ -185,23 +185,59 @@ async def test_real_spawn_pool_roundtrip(client, monkeypatch, real_pool):
     assert pooled == inline and pooled["cer"] > 0
 
 
+def slow_page(seed):
+    import random
+    r = random.Random(seed)
+    return {"type": "page", "page": 1, "children": [
+        {"type": "paragraph", "text": "".join(r.choice("abcdefghij") for _ in range(10_000)), "children": []}
+        for _ in range(10)]}  # ~0.2 s of text Levenshtein, under the 2e8 budget
+
+
 async def test_pool_timeout_kills_worker_and_503(client, monkeypatch, real_pool):
     from dataclasses import replace
     monkeypatch.setattr(ev, "INLINE_COST", 0)
-    monkeypatch.setattr(ev, "cfg", replace(ev.cfg, eval_timeout_s=0.05))  # a cold spawn alone takes longer
     gt = doc(page(1))
-    r = await post(client, gt, gt)
+    assert (await post(client, gt, gt)).status_code == 200  # warm: the timeout below is not spawn time
+    proc = next(iter(ev._pool._processes.values()))
+    monkeypatch.setattr(ev, "cfg", replace(ev.cfg, eval_timeout_s=0.05))
+    r = await post(client, slow_page(1), slow_page(2))  # genuinely runs longer than the timeout
     assert r.status_code == 503 and r.headers["retry-after"] == "1" and ev._pool is None
+    proc.join(5)
+    assert not proc.is_alive()
+
+
+async def test_busy_second_request_503_and_first_completes(client, monkeypatch, real_pool):
+    import asyncio
+    monkeypatch.setattr(ev, "INLINE_COST", 0)
+    monkeypatch.setattr(ev, "ACQUIRE_S", 0.02)
+    warm = doc(page(1))
+    assert (await post(client, warm, warm)).status_code == 200
+    pool = ev._pool
+    first = asyncio.create_task(post(client, slow_page(1), slow_page(2)))
+    while not ev.get_sem().locked():
+        await asyncio.sleep(0.001)
+    r2 = await post(client, warm, warm)
+    assert r2.status_code == 503 and ev._pool is pool  # no kill under the running job
+    r1 = await first
+    assert r1.status_code == 200 and r1.json()["cer"] > 0.5
+
+
+async def test_late_failure_does_not_kill_newer_pool(real_pool):
+    old, new = ev.get_pool(), None
+    ev.shutdown_pool()
+    new = ev.get_pool()
+    ev.shutdown_pool(only=old)  # stale handle: no-op
+    assert ev._pool is new
 
 
 async def test_broken_pool_503_then_recovers(client, monkeypatch, real_pool):
-    import os, signal, time
+    import asyncio, os, signal
     monkeypatch.setattr(ev, "INLINE_COST", 0)
     gt = doc(page(1))
     assert (await post(client, gt, gt)).status_code == 200  # warm
     for p in ev._pool._processes.values():
         os.kill(p.pid, signal.SIGKILL)
-    time.sleep(0.2)
+    await asyncio.sleep(0.2)
     assert (await post(client, gt, gt)).status_code == 503
     assert (await post(client, gt, gt)).status_code == 200
 
