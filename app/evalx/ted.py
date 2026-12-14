@@ -10,12 +10,17 @@ of every spine node) makes that quartic -- 306 s at 500 nodes in the spike. Orde
 both trees are mirrored, so mirroring is the right-path decomposition for free: we price both sides in O(n)
 (`cost`) and run the cheaper one (caterpillar 500: 306 s -> under 0.1 s).
 
-Guard. Shapes that are bad on both sides (a "zigzag" spine) are refused with TooExpensive before any table
-is allocated if the cheaper cost exceeds `budget` DP cells (default 2e7). That is the memory/time bound.
+Guard. Before any table is allocated, `distance` raises TooExpensive when
+  - the cheaper decomposition exceeds `budget` DP cells (default 2e7): shapes bad on both sides, e.g. a
+    "zigzag" spine of 200 nodes, which bounds time;
+  - n1 * n2 exceeds MAX_CELLS (1e6): the tables take <= 3 * 8 * n1 * n2 bytes <= 24 MB, which bounds memory.
+    A page (<= 500 nodes) always fits; whole documents are compared page by page by the caller;
+  - with text, the cell-text Levenshtein work (sum of cell chars T1 * T2 / 64, rapidfuzz is bit-parallel)
+    exceeds `budget`. Schema caps (10k chars per node, 1M per tree) bound the inputs; this bounds the work.
 
 Complexity: time O(n1 * n2 * min(d1, l1) * min(d2, l2)) for depth d and leaf count l; space O(n1 * n2)
-(one tree-distance table plus one reused forest-distance buffer). Document trees are shallow and bushy, so
-this is close to O(n1 * n2) in practice. Full APTED (optimal path choice per subtree) is the named upgrade.
+(tree-distance, forest-distance and rename tables). Document trees are shallow and bushy, so this is close
+to O(n1 * n2) in practice. Full APTED (optimal path choice per subtree) is the named upgrade.
 """
 import numpy as np
 from rapidfuzz.distance import Levenshtein
@@ -24,11 +29,12 @@ from rapidfuzz.process import cdist
 from app.evalx.schema import Node
 
 BUDGET = 2e7
+MAX_CELLS = 1_000_000
 
 
 class TooExpensive(ValueError):
-    def __init__(self, cost: int, budget: float):
-        super().__init__(f"tree edit distance needs {cost} DP cells > budget {budget:.0f}")
+    def __init__(self, cost: int, limit: float, what: str = "DP cells"):
+        super().__init__(f"tree edit distance needs {cost} {what} > {limit:.0f}")
         self.cost = cost
 
 
@@ -58,9 +64,25 @@ def _side_cost(t: Node, right: bool) -> int:
     return sum(i - lmd[i] + 1 for i in kr)
 
 
+def _costs(t1: Node, t2: Node) -> tuple[int, int]:
+    return _side_cost(t1, False) * _side_cost(t2, False), _side_cost(t1, True) * _side_cost(t2, True)
+
+
 def cost(t1: Node, t2: Node) -> int:
-    """DP cells the cheaper decomposition will fill. O(n); used for the guard and inline-vs-pool."""
-    return min(_side_cost(t1, False) * _side_cost(t2, False), _side_cost(t1, True) * _side_cost(t2, True))
+    """DP cells the cheaper decomposition will fill. O(n); used for the guard and inline-vs-pool.
+
+    Cell-text Levenshtein work is not included: it is guarded separately in `distance` and bounded by the
+    schema caps (10k chars per node, 1M chars per tree)."""
+    return min(_costs(t1, t2))
+
+
+def _cell_chars(t: Node) -> int:
+    n, stack = 0, [t]
+    while stack:
+        node = stack.pop()
+        n += len(node.text or "") if node.type == "cell" else 0
+        stack.extend(node.children)
+    return n
 
 
 def _rename(a: list[Node], b: list[Node], text: bool) -> np.ndarray:
@@ -83,7 +105,9 @@ def _zhang_shasha(t1: Node, t2: Node, *, text: bool, right: bool) -> float:
     # (zigzag-50 p99 47 ms -> 30 ms, same memory).
     td_arr = np.zeros((len(a), len(b)))  # td[i][j]: distance between the subtrees rooted at i and j
     fd_arr = np.empty((len(a) + 1, len(b) + 1))  # forest distances, reused for every keyroot pair
-    td, fd, ren = ([memoryview(r) for r in m] for m in (td_arr, fd_arr, _rename(a, b, text)))
+    td = [memoryview(r) for r in td_arr]
+    fd = [memoryview(r) for r in fd_arr]
+    ren = [memoryview(r) for r in _rename(a, b, text)]
     for i in ka:
         li = la[i]
         for j in kb:
@@ -104,13 +128,16 @@ def _zhang_shasha(t1: Node, t2: Node, *, text: bool, right: bool) -> float:
 
 
 def distance(t1: Node, t2: Node, *, text: bool = True, budget: float = BUDGET) -> float:
-    left = _side_cost(t1, False) * _side_cost(t2, False)
-    right = _side_cost(t1, True) * _side_cost(t2, True)
-    if min(left, right) > budget:
-        raise TooExpensive(min(left, right), budget)
-    return _zhang_shasha(t1, t2, text=text, right=right < left)
+    cl, cr = _costs(t1, t2)
+    if min(cl, cr) > budget:
+        raise TooExpensive(min(cl, cr), budget)
+    if (cells := t1.size() * t2.size()) > MAX_CELLS:
+        raise TooExpensive(cells, MAX_CELLS, "table cells")
+    if text and (work := _cell_chars(t1) * _cell_chars(t2) // 64) > budget:
+        raise TooExpensive(work, budget, "text-distance steps")
+    return _zhang_shasha(t1, t2, text=text, right=cr < cl)
 
 
 def teds(t1: Node, t2: Node, *, text: bool) -> float:
     """Tree-edit-distance similarity (PubTabNet): 1 - TED / max(|T1|, |T2|)."""
-    return 1 - distance(t1, t2, text=text) / max(t1.size(), t2.size())
+    return max(0.0, 1 - distance(t1, t2, text=text) / max(t1.size(), t2.size()))

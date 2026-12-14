@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.evalx import ted
-from app.evalx.schema import Node
+from app.evalx.schema import Node, TreeTooLarge, parse_tree
 from app.mock.content import truth_for
 
 
@@ -136,17 +136,68 @@ def test_caterpillar_500_under_1s():
 
 
 def test_schema_accepts_truth_and_ignores_extra_fields():
-    page = Node.model_validate(truth_for("job:1"))
+    page = parse_tree(truth_for("job:1"))
     assert page.type == "page" and page.page == 1 and page.children
     assert not hasattr(page, "template")
-    doc = Node.model_validate({"type": "document", "children": [truth_for("a:1"), truth_for("a:2")]})
+    doc = parse_tree({"type": "document", "children": [truth_for("a:1"), truth_for("a:2")]})
     assert ted.distance(doc, doc) == 0
 
 
-def test_schema_limits():
-    with pytest.raises(ValidationError, match="pages"):
-        Node.model_validate({"type": "document", "children": [{"type": "page"}] * 201})
-    flat = {"type": "page", "children": [{"type": "paragraph"}] * 500}  # 501 nodes incl. page
-    with pytest.raises(ValidationError, match="nodes"):
-        Node.model_validate(flat)
-    Node.model_validate({"type": "page", "children": [{"type": "paragraph"}] * 499})
+def _nest(depth, root="page"):  # a single chain `depth` levels deep, root included
+    node = {"type": "leaf"}
+    for _ in range(depth - 2):
+        node = {"type": "node", "children": [node]}
+    return {"type": root, "children": [node]}
+
+
+def test_schema_root_must_be_document_or_page():
+    with pytest.raises(ValueError, match="root must be"):
+        parse_tree({"type": "table", "children": [{"type": "paragraph"}] * 1000})
+    with pytest.raises(ValueError, match="root must be"):
+        parse_tree([{"type": "page"}])
+
+
+def test_schema_node_and_page_caps():
+    with pytest.raises(TreeTooLarge, match="201 pages"):
+        parse_tree({"type": "document", "children": [{"type": "page"}] * 201})
+    parse_tree({"type": "page", "children": [{"type": "paragraph"}] * 499})  # 500 nodes incl. page
+    with pytest.raises(TreeTooLarge, match="500 nodes"):
+        parse_tree({"type": "page", "children": [{"type": "paragraph"}] * 500})
+    big = {"type": "table", "children": [{"type": "cell"}] * 500}  # non-page child counts as a page
+    with pytest.raises(TreeTooLarge, match="500 nodes"):
+        parse_tree({"type": "document", "children": [big]})
+
+
+def test_schema_depth_cap():
+    assert parse_tree(_nest(64)).size() == 64
+    with pytest.raises(TreeTooLarge, match="deeper than 64"):
+        parse_tree(_nest(65))
+    with pytest.raises(TreeTooLarge, match="deeper than 64"):  # document root is level 1
+        parse_tree({"type": "document", "children": [_nest(64)]})
+    with pytest.raises(TreeTooLarge, match="deeper than 64"):  # rejected before pydantic recurses
+        parse_tree(_nest(5000))
+
+
+def test_schema_text_caps():
+    with pytest.raises(ValidationError, match="10000 characters"):
+        parse_tree({"type": "page", "children": [{"type": "cell", "text": "x" * 10_001}]})
+    page = {"type": "page", "children": [{"type": "cell", "text": "x" * 10_000}] * 99}  # 990k chars
+    parse_tree(page)
+    with pytest.raises(TreeTooLarge, match="1000000 characters"):
+        parse_tree({"type": "document", "children": [page, {"type": "page", "text": "x" * 10_001}]})
+
+
+def test_guard_caps_table_cells():
+    flat = N("page", *[N("paragraph") for _ in range(1000)])  # 1001^2 cells, cheap DP cost
+    assert ted.cost(flat, flat) <= ted.BUDGET
+    with pytest.raises(ted.TooExpensive, match="table cells") as e:
+        ted.distance(flat, flat)
+    assert e.value.cost == 1001 * 1001
+
+
+def test_guard_caps_cell_text_work():
+    t = N("table", *[N("cell", text="x" * 10_000) for _ in range(100)])  # 1M chars per side
+    with pytest.raises(ted.TooExpensive, match="text-distance") as e:
+        ted.distance(t, t)
+    assert e.value.cost == 10**12 // 64
+    assert ted.distance(t, t, text=False) == 0  # structure-only skips text work
