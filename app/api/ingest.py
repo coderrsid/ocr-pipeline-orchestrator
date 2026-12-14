@@ -1,4 +1,5 @@
 """POST /jobs ingestion (§8): admit, spool the upload to disk in bounded chunks, count pages, enqueue atomically."""
+import asyncio
 import json
 import os
 import time
@@ -8,7 +9,7 @@ from dataclasses import dataclass
 from fastapi import HTTPException, Request
 from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import MultipartParser, parse_options_header
-from redis.exceptions import WatchError
+from redis.exceptions import ConnectionError as RedisConnectionError, TimeoutError as RedisTimeoutError, WatchError
 
 from app.api.pagecount import PageCountBusy, PageCountError
 from app.core import keys, log
@@ -172,6 +173,8 @@ async def ingest(request: Request) -> Job:
             raise HTTPException(422, "page count timed out" if e.args[0] == "timeout" else e.args[0]) from None
         except PageCountBusy:
             raise HTTPException(503, "page counter busy", headers={"Retry-After": "1"}) from None
+        except (TimeoutError, RuntimeError):  # a fresh child failed to start (START_WAIT, or no handshake)
+            raise HTTPException(503, "page counter unavailable", headers={"Retry-After": "1"}) from None
         if not 1 <= total <= cfg.max_pages:
             raise HTTPException(422, f"page count {total} outside 1..{cfg.max_pages}")
         t_counted = time.perf_counter()
@@ -217,4 +220,20 @@ async def ingest(request: Request) -> Job:
                 os.unlink(path)
             except FileNotFoundError:
                 pass
-            await scripts.release(held_pages, held_bytes)
+            await release_retrying(scripts, held_pages, held_bytes)
+
+
+RELEASE_TRIES, RELEASE_GAP_S = 25, 0.2  # ~5 s: rides out a Redis restart (AOF replay) on the error path
+
+
+async def release_retrying(scripts, pages: int, nbytes: int):
+    """Give the reservation back even across a short Redis outage; otherwise it would leak until reset
+    (ARCHITECTURE trade-offs: admission leak)."""
+    for i in range(RELEASE_TRIES):
+        try:
+            return await scripts.release(pages, nbytes)
+        except (RedisConnectionError, RedisTimeoutError):
+            if i == RELEASE_TRIES - 1:
+                log.get().error("admission_release_lost", pages=pages, bytes=nbytes)
+                raise
+            await asyncio.sleep(RELEASE_GAP_S)

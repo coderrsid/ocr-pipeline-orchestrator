@@ -192,3 +192,27 @@ async def test_result_truncated_when_page_key_expires(client, r):
     await r.delete(keys.page("j", 2))
     d = (await client.get("/jobs/j/result")).json()
     assert d["truncated"] is True and [p["page"] for p in d["pages"]] == [1]
+
+
+@pytest.mark.parametrize("exc", ["unreachable", "loading", "timeout"])
+async def test_redis_outage_is_503_retry_after_on_every_route(exc, monkeypatch):
+    """A Redis restart (refused connects, then AOF replay = BusyLoadingError) must read as 503 + Retry-After,
+    which clients retry, never as a 500 they treat as fatal."""
+    from redis.asyncio import Redis
+    from redis.exceptions import BusyLoadingError, TimeoutError as RedisTimeoutError
+    bad = Redis(host="127.0.0.1", port=1, socket_connect_timeout=0.2)  # nothing listens on port 1
+    if exc != "unreachable":
+        err = BusyLoadingError("loading") if exc == "loading" else RedisTimeoutError("t")
+
+        async def boom(*a, **k):
+            raise err
+        monkeypatch.setattr(bad, "execute_command", boom)
+    app.state.r, app.state.scripts = bad, Scripts(bad)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+            for resp in (await c.get("/jobs/j/events"), await c.get("/jobs/j/result"),
+                         await c.post("/jobs", content=b"%PDF-1.4")):
+                assert resp.status_code == 503 and resp.headers["retry-after"] == "1"
+                assert resp.json() == {"detail": "store unavailable"}
+    finally:
+        await bad.aclose()

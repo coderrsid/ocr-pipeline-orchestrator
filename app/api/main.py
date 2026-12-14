@@ -4,7 +4,7 @@ import time
 
 from fastapi.responses import JSONResponse, Response
 from fastapi import FastAPI, HTTPException, Request
-from redis.exceptions import ResponseError
+from redis.exceptions import ConnectionError as RedisConnectionError, ResponseError, TimeoutError as RedisTimeoutError
 
 from app.api import evaluate, result, sse
 from app.api.ingest import ingest
@@ -41,6 +41,13 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan)
+
+
+@app.exception_handler(RedisConnectionError)  # BusyLoadingError (AOF replay after a restart) is a subclass
+@app.exception_handler(RedisTimeoutError)
+async def redis_unavailable(request, exc):
+    return JSONResponse({"detail": "store unavailable"}, 503, headers={"Retry-After": "1"})
+
 app.include_router(sse.router)
 app.include_router(result.router)
 app.include_router(evaluate.router)

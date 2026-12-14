@@ -320,3 +320,48 @@ async def test_pixel_bomb_png_422(client, r):
     resp = await client.post("/jobs", content=big_png())
     assert resp.status_code == 422 and resp.json()["detail"].startswith("unreadable png")
     assert await reserved(r) == 0
+
+
+async def test_counter_start_failure_503_releases(client, r, monkeypatch):
+    c = app.state.counter
+    await c.stop()  # the next count must respawn the child...
+
+    async def no_start():
+        raise RuntimeError("page counter child failed to start")  # ...and the respawn fails (pagecount.py)
+    monkeypatch.setattr(c, "start", no_start)
+    resp = await client.post("/jobs", content=pdf_bytes(2))
+    assert resp.status_code == 503 and resp.headers["retry-after"] == "1"
+    assert resp.json()["detail"] == "page counter unavailable"
+    assert await reserved(r) == 0 and not list(client.tmp.iterdir())
+
+
+async def test_release_retried_across_a_redis_blip(client, r, monkeypatch):
+    """The error-path release rides out a short outage instead of leaking 100 pages of admission."""
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    s = app.state.scripts
+    real, calls = s.release, []
+
+    async def flaky(*a):
+        calls.append(a)
+        if len(calls) <= 3:
+            raise RedisConnectionError("restarting")
+        return await real(*a)
+    monkeypatch.setattr(s, "release", flaky)
+    monkeypatch.setattr(ingest, "RELEASE_GAP_S", 0.01)
+    resp = await client.post("/jobs", content=b"%PDF-1.4 not a pdf")
+    assert resp.status_code == 422
+    assert len(calls) == 4 and await reserved(r) == 0 and int(await r.get(keys.RESERVED_BYTES) or 0) == 0
+
+
+async def test_release_gives_up_after_bounded_retries(client, r, monkeypatch):
+    from redis.exceptions import ConnectionError as RedisConnectionError
+    calls = []
+
+    async def down(*a):
+        calls.append(a)
+        raise RedisConnectionError("down")
+    monkeypatch.setattr(app.state.scripts, "release", down)
+    monkeypatch.setattr(ingest, "RELEASE_GAP_S", 0.001)
+    resp = await client.post("/jobs", content=b"%PDF-1.4 not a pdf")
+    assert resp.status_code == 503 and len(calls) == ingest.RELEASE_TRIES  # bounded, then surfaced as 503
+    assert await reserved(r) == 100  # the leak ARCHITECTURE documents: the reservation stays held
