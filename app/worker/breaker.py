@@ -1,4 +1,4 @@
-"""Per-worker, per-endpoint circuit breaker (§11). Event-loop only, no awaits (§10.5).
+"""Per-worker, per-endpoint circuit breaker. Event-loop only, no awaits.
 Counts 5xx/timeout/conn/bad_body outcomes; the caller never records 429s."""
 import time
 from collections import deque

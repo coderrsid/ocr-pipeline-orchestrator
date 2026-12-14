@@ -49,7 +49,7 @@ class ModelClient:
         except httpx.TransportError:  # includes RemoteProtocolError (connection reset mid-response)
             return Failed("conn")
         # httpx's Response <-> BoundAsyncStream cycle keeps the request, and so the page body, alive until a
-        # rare full gc: break it (the body is already read) so a large page is freed when its call ends (§17)
+        # rare full gc: break it (the body is already read) so a large page is freed when its call ends
         resp.stream = None
         if resp.status_code == 429:
             try:

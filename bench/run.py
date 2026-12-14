@@ -1,4 +1,4 @@
-"""Load benchmark (spec §16): N concurrent PDF jobs x P pages over SSE; throughput, TTFP, latency, outcomes, memory.
+"""Load benchmark: N concurrent PDF jobs x P pages over SSE; throughput, TTFP, latency, outcomes, memory.
 
   python -m bench.run --jobs 50 --pages 20 [--chaos] [--kill-worker] [--out results.json]
 

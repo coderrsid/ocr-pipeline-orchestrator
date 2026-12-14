@@ -1,4 +1,4 @@
-"""Crash recovery (§12.3): own-PEL drain, janitor reclaim, dead-letter, supervised loops, spool sweep.
+"""Crash recovery: own-PEL drain, janitor reclaim, dead-letter, supervised loops, spool sweep.
 In-process against the compose Redis (db 1). The SIGKILL proofs are in test_chaos.py (host, -m chaos)."""
 import asyncio
 import os

@@ -1,4 +1,4 @@
-"""POST /evaluate {predicted, ground_truth} (spec §14): small requests inline, large ones in a 1-worker pool."""
+"""POST /evaluate {predicted, ground_truth}: small requests inline, large ones in a 1-worker pool."""
 import asyncio
 import concurrent.futures
 import multiprocessing
@@ -97,7 +97,7 @@ async def _in_pool(raw: bytes):
     except asyncio.TimeoutError:
         return _busy()
     pool = get_pool()
-    from app.evalx import score  # lazy: numpy/scipy/rapidfuzz cost ~50 MB per API process (§17), only /evaluate needs them
+    from app.evalx import score  # lazy: numpy/scipy/rapidfuzz cost ~50 MB per API process, only /evaluate needs them
     try:
         out = await asyncio.wait_for(
             asyncio.get_running_loop().run_in_executor(pool, score.run_bytes, raw), cfg.eval_timeout_s)

@@ -1,4 +1,4 @@
-"""GET /jobs/{id}/result (§20a G1): 200 streamed document / 409 while running / 404 once expired."""
+"""GET /jobs/{id}/result: 200 streamed document / 409 while running / 404 once expired."""
 import json
 
 from fastapi import APIRouter, HTTPException, Request

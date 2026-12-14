@@ -1,4 +1,4 @@
-"""~100 MB image-heavy PDF upload (spec §16): the api container's memory must rise by < 20 MB.
+"""~100 MB image-heavy PDF upload: the api container's memory must rise by < 20 MB.
 
 Run from the host (needs the docker CLI): python -m bench.bigpdf [--mb 100]
 Samples the api container every 100 ms while the upload streams (raw body, chunked from disk) and the page

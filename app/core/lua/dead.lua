@@ -1,4 +1,4 @@
--- Dead-letter a queue entry that can't be parsed into a page (§12.3): ack+delete it and record it in
+-- Dead-letter a queue entry that can't be parsed into a page: ack+delete it and record it in
 -- q:dead, once. Pages that parse go through commit.lua instead (it applies the give-up rule too).
 -- KEYS: 1 source stream  2 q:dead.  ARGV: 1 msg id  2 raw msg  3 reason.  Returns 1 if recorded.
 local r = redis.call('XACKDEL', KEYS[1], 'workers', 'IDS', 1, ARGV[1])

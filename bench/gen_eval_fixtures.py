@@ -1,4 +1,4 @@
-"""Eval fixtures (spec §20a G3): ground truth from the mock's /truth, predicted = seeded perturbations of it.
+"""Eval fixtures: ground truth from the mock's /truth, predicted = seeded perturbations of it.
 
   python -m bench.gen_eval_fixtures [--mock http://localhost:8001]   -> fixtures/eval/<name>.json
 

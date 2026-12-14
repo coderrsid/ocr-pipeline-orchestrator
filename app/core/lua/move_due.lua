@@ -1,4 +1,4 @@
--- Put due delayed pages back on their streams (§11). KEYS: 1 q:delay  2 q:dead. ARGV: 1 limit.
+-- Put due delayed pages back on their streams. KEYS: 1 q:delay  2 q:dead. ARGV: 1 limit.
 -- XADD before ZREM, so a failed XADD can't lose the page; a member that can't be decoded or re-added
 -- goes to q:dead instead of failing the whole batch. Returns the number of members handled.
 -- shortcut: target streams come from the members, not KEYS; fine on single-node Redis, not Cluster-safe

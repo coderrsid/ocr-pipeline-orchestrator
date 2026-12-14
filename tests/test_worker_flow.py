@@ -92,7 +92,7 @@ async def test_job_completes_end_to_end(stack, r):
 
 
 async def test_page1_jumps_contended_bucket(stack, r):
-    """§9.2 under burst: with the shared layout bucket drained, ordinary pages must wait for the 50-token
+    """Under burst: with the shared layout bucket drained, ordinary pages must wait for the 50-token
     reserve to refill (~0.5 s) while page 1 (priority, no reserve) needs one token (~10 ms)."""
     sec, us = await r.time()
     await r.hset("rl:layout", mapping={"tokens": 0, "ts": sec + us / 1e6, "rate": 95, "dec_ts": 0,

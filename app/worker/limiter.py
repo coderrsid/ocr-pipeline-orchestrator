@@ -1,5 +1,5 @@
-"""Adaptive in-flight limit (§10.3): Vegas/Netflix-style latency gradient. Single event loop, no await in a
-read-modify-write (§10.5). Shrinks without a Semaphore: a counter + Condition, so the limit can drop below inflight."""
+"""Adaptive in-flight limit: Vegas/Netflix-style latency gradient. Single event loop, no await in a
+read-modify-write. Shrinks without a Semaphore: a counter + Condition, so the limit can drop below inflight."""
 import asyncio
 import math
 import time
@@ -63,11 +63,11 @@ class GradientLimiter:
 
 
 class ByteBudget:
-    """Bytes of extracted page bodies one worker holds at once (§17), shared by its loops. A body's size is known
+    """Bytes of extracted page bodies one worker holds at once, shared by its loops. A body's size is known
     only after extraction, so a page is let in while used < limit and charged with no await in between: the
     total stays under 2 x limit. A page bigger than the whole limit is held alone: it waits for an empty
     budget (new pages wait behind it, so it can't starve) and is extracted again.
-    Priority (page 1, §9.2) skips the bulk queue: it is admitted whenever its body fits under the hard cap of
+    Priority (page 1) skips the bulk queue: it is admitted whenever its body fits under the hard cap of
     2 x limit, and may pass a waiting oversized page for `grace_s` (the slot budget). After that, new priority
     takes queue behind it too, so steady page-1 traffic can't keep the budget from ever draining."""
 
@@ -87,7 +87,7 @@ class ByteBudget:
         return self.used < self.limit and not self._waiting
 
     async def take(self, produce, priority: bool = False) -> bytes:
-        """produce() is synchronous (inline extraction, §6). Pair every take with release(len(body))."""
+        """produce() is synchronous (inline extraction). Pair every take with release(len(body))."""
         cap = 2 * self.limit
         fits = (lambda n: self.used + n <= cap) if priority else (lambda n: n <= self.limit)
         await self._until(lambda: self._open_to(priority))

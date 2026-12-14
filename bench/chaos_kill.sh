@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Crash-recovery proof (spec §12.5): run the benchmark with worker-1 SIGKILLed mid-run and restarted, then
+# Crash-recovery proof: run the benchmark with worker-1 SIGKILLed mid-run and restarted, then
 # assert the kill landed mid-run and the worker came back, every model key was computed exactly once, and every
 # job reached job.completed.
 # Usage: bench/chaos_kill.sh [out.json] [extra bench.run args, e.g. --chaos]   (host; needs the docker CLI)

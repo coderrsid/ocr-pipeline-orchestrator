@@ -1,4 +1,4 @@
--- Atomic page commit (§12.2): state CAS, result, ack, next-stage enqueue, client event, watermark,
+-- Atomic page commit: state CAS, result, ack, next-stage enqueue, client event, watermark,
 -- completion. Result, ack, next work and the event can never disagree.
 -- KEYS: 1 page  2 job  3 seq  4 ev  5 source stream  6 q:vlm  7 reserved pages  8 reserved bytes  9 q:dead
 -- ARGV: 1 stage(layout|vlm)  2 msg id  3 result json  4 next msg json  5 page  6 total
@@ -23,7 +23,7 @@ elseif stage == 'layout' then
   new, field, ev = 'LAYOUT_DONE', 'layout', 'page.layout'
   redis.call('XADD', KEYS[6], '*', 'm', ARGV[4])
 elseif mode == 'fallback' then
-  -- the layout result already in hand is the page's output (§11)
+  -- the layout result already in hand is the page's output
   result = redis.call('HGET', KEYS[1], 'layout') or '{}'
   stored = '{"fallback":true}'
   redis.call('HINCRBY', KEYS[2], 'pages_low_conf', 1)
@@ -59,7 +59,7 @@ if lw == total then
     job_id = ARGV[9], seq = seq + 1, total_pages = total, low_watermark = lw, window = {lw + 1, seen},
     pages_final = final, pages_failed = failed, pages_low_conf = low, trace_id = ARGV[10]}))
   redis.call('SET', KEYS[3], seq + 1)
-  -- release admission (§10.4), clamped so a double release can never go negative
+  -- release admission, clamped so a double release can never go negative
   local rel = {{KEYS[7], total}, {KEYS[8], tonumber(j[3] or '0')}}
   for _, kv in ipairs(rel) do
     if redis.call('DECRBY', kv[1], kv[2]) < 0 then redis.call('SET', kv[1], 0) end

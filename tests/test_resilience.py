@@ -1,4 +1,4 @@
-"""Retries via q:delay, circuit breaker, low-confidence fallback (§10.2, §11). Integration tests use the
+"""Retries via q:delay, circuit breaker, low-confidence fallback. Integration tests use the
 compose mock (MOCK_FAST=1) and its /chaos modes; deadlines/backoff are shrunk through settings."""
 import asyncio
 import json
@@ -331,7 +331,7 @@ async def test_layout_deadline_marks_failed(stack, r, mock, monkeypatch):
 
 async def test_slot_budget_bounds_pending_time(r, tmp_path, monkeypatch):
     """Floored VLM bucket (1 rps, empty) with 8 slot holders: without a budget the last holder waits ~8 s
-    pending. Every entry must be acked or parked within max_slot_s of its read (§12.3)."""
+    pending. Every entry must be acked or parked within max_slot_s of its read."""
     budget = 2.0
     cfg(monkeypatch, max_slot_s=budget, vlm_timeout_s=0.3)
     loops_, wr = await wmain.build(DB1)

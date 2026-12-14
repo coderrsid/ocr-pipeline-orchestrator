@@ -1,4 +1,4 @@
-"""Crash recovery (§12.3): own-PEL drain on start, janitor reclaim of idle entries, dead-letter after
+"""Crash recovery: own-PEL drain on start, janitor reclaim of idle entries, dead-letter after
 `dead_letter_reclaims`, spool sweep, and supervision so one crashed loop never stops the worker."""
 import asyncio
 import os

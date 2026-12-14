@@ -1,4 +1,4 @@
-"""SIGKILL proofs (§12.5) against the running compose stack. Needs the docker CLI, so run from the host venv:
+"""SIGKILL proofs against the running compose stack. Needs the docker CLI, so run from the host venv:
     MOCK_FAST=1 docker compose up -d && .venv/bin/pytest -m chaos -v
 Deselected by default (pyproject addopts)."""
 import io

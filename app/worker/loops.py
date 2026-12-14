@@ -1,4 +1,4 @@
-"""Consumer loops (§9, §10): the XREADGROUP COUNT is the backpressure — never read more than free slots."""
+"""Consumer loops: the XREADGROUP COUNT is the backpressure — never read more than free slots."""
 import asyncio
 import os
 import random
@@ -17,7 +17,7 @@ from app.worker.limiter import ByteBudget, GradientLimiter
 from app.worker.breaker import Breaker
 from app.worker.client import Failed, ModelClient, Ok, Outcome, RateLimited
 
-BLOCK_MS = 2000  # < socket timeout, so a blocked read never looks dead (§12.3)
+BLOCK_MS = 2000  # < socket timeout, so a blocked read never looks dead
 TIMEOUT = Failed("timeout")
 
 
@@ -32,7 +32,7 @@ READ_RETRY_S = 1.0  # backoff after a failed XREADGROUP; in-flight pages keep ru
 
 
 async def mover(scripts: Scripts):
-    """One per worker process: due q:delay entries back onto their streams (§11). Atomic, so movers in
+    """One per worker process: due q:delay entries back onto their streams. Atomic, so movers in
     several workers never double-move."""
     last_err = 0.0
     while True:
@@ -76,7 +76,7 @@ class ConsumerLoop:
                 except ResponseError as e:
                     if "BUSYGROUP" not in str(e):
                         raise
-            await recovery.drain_own_pending(self)  # resume what this consumer held before a crash (§12.3)
+            await recovery.drain_own_pending(self)  # resume what this consumer held before a crash
             while True:
                 free = await self.free_slots()
                 try:
@@ -130,7 +130,7 @@ class ConsumerLoop:
     async def handle(self, stream: str, mid: str, raw: str, read_at: float | None = None):
         """One page task; it never raises into the loop. Only model outcomes and a deterministic
         extraction failure give a page up. Anything else (Redis blip, pool wait, commit error) leaves the
-        entry PENDING for the janitor to reclaim and, after 5 reclaims, dead-letter (§12.3)."""
+        entry PENDING for the janitor to reclaim and, after 5 reclaims, dead-letter."""
         deadline = (read_at or time.monotonic()) + settings.max_slot_s
         try:
             msg = PageMsg.loads(raw)
@@ -143,7 +143,7 @@ class ConsumerLoop:
             path = await self.r.hget(keys.job(msg.job), "path")
             try:
                 t0 = time.monotonic()
-                # ~ms, inline (§6); page 1 skips the bulk queue at this gate too (§9.2)
+                # ~ms, inline; page 1 skips the bulk queue at this gate too
                 body = await self.budget.take(lambda: pages.extract(path, msg.page), self.priority)
                 if timing is not None:
                     timing["extract_ms"] = round((time.monotonic() - t0) * 1000, 1)
@@ -197,8 +197,8 @@ class ConsumerLoop:
     async def call(self, msg: PageMsg, body: bytes, deadline: float,
                    timing: dict | None = None) -> Outcome | BreakerOpen:
         """One attempt, held in its slot for at most `max_slot_s` from the read, so a live entry never looks
-        idle to the janitor (§12.3). A 429 keeps the slot and waits min(Retry-After, 2 s) without spending
-        the attempt (§10.2); a streak of max_429_streak, or an exhausted budget, returns RateLimited to be
+        idle to the janitor. A 429 keeps the slot and waits min(Retry-After, 2 s) without spending
+        the attempt; a streak of max_429_streak, or an exhausted budget, returns RateLimited to be
         parked in q:delay. A failed half-open probe returns BREAKER_OPEN: deferred, no attempt spent."""
         probe = self.breaker.state == "half_open"
         if not self.breaker.allow():
@@ -251,7 +251,7 @@ class ConsumerLoop:
         return out
 
     async def retry(self, msg: PageMsg, stream: str, mid: str, out: RateLimited | Failed | BreakerOpen) -> int:
-        """Every wait goes through q:delay (§11). Returns the commit seq when the page gives up, else -1."""
+        """Every wait goes through q:delay. Returns the commit seq when the page gives up, else -1."""
         cfg = settings
         if isinstance(out, RateLimited):
             sec, us = await self.r.time()
@@ -283,7 +283,7 @@ class ConsumerLoop:
         return -1
 
     async def give_up(self, msg: PageMsg, stream: str, mid: str, reason: str, dead: bool = False) -> int:
-        # layout → FAILED, VLM → low-confidence fallback on the stored layout result (§11)
+        # layout → FAILED, VLM → low-confidence fallback on the stored layout result
         d = reason if dead else ""  # also record it in q:dead, atomically with the commit
         if msg.stage == "vlm":
             seq = await self.scripts.commit(msg, stream, mid, {}, fallback=True, dead=d)

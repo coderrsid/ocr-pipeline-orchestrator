@@ -1,4 +1,4 @@
--- Park a page for a retry (§11): ack+delete it from its stream, schedule it in q:delay, persist the
+-- Park a page for a retry: ack+delete it from its stream, schedule it in q:delay, persist the
 -- attempt counter, all at once. Only the holder whose XACKDEL removed the entry may park it, so a
 -- janitor race can't leave two copies.
 -- KEYS: 1 source stream  2 q:delay  3 page hash

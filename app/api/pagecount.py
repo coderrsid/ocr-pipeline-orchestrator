@@ -1,8 +1,8 @@
-"""Page counting in a killable, rlimited child process: one long-lived child per API process (§8).
+"""Page counting in a killable, rlimited child process: one long-lived child per API process.
 
 A stuck or hostile parse can't stall the event loop or outlive its timeout: the parent SIGKILLs the child,
 reaps it and starts a fresh one. Wire format: one JSON line per request on the child's stdin, one per reply on
-its stdout. The child imports only pikepdf and Pillow (§17 memory budget).
+its stdout. The child imports only pikepdf and Pillow (memory budget).
 """
 import asyncio
 import io

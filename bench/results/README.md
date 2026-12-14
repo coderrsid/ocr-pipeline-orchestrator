@@ -1,10 +1,10 @@
-# Benchmark evidence (Task 15)
+# Benchmark evidence
 
-Every 50 × 20 run on the final tuned code. The load runs in-network; memory is sampled on the host (`python -m bench.run [--chaos]`). First page = POST start → first `page.layout`. Accepted = POST start → `job.accepted`, the first SSE chunk. That is the brief's TTFP definition (spec Q4), and it is the scored metric. Times are in ms, except wall (s).
+Every 50 × 20 run on the final tuned code. The load runs in-network; memory is sampled on the host (`python -m bench.run [--chaos]`). First page = POST start → first `page.layout`. Accepted = POST start → `job.accepted`, the first SSE chunk. That is the brief's TTFP definition, and it is the scored metric. Times are in ms, except wall (s).
 
-- `host_load` is the macOS 1/5/15-minute load average at the end of the run. It is recorded only from fix round 1 on.
+- `host_load` is the macOS 1/5/15-minute load average at the end of the run. It is recorded only from the ByteBudget fix on.
 - Set 1 runs 3 page-count children per API process (`pagecount_children = 3`); sets 2-4 ran with 2. Set 1 was one pass after a rebuild, a DB 0 flush, an api and worker restart and a mock `/reset`, then 3 plain runs back to back. It was not repeated. plain_4 was one extra run at the owner's request, with the same procedure (flush, restart, `/reset`) right before it: Chrome closed by the owner before this run; run 1 may have overlapped it.
-- Sets 3 and 4 ran on the code before fix round 1. That round changed only the hi-lane ByteBudget gate, which never binds on these small pages, and logging.
+- Sets 3 and 4 ran on the code before the ByteBudget fix. That round changed only the hi-lane ByteBudget gate, which never binds on these small pages, and logging.
 
 | Set | Run | first page p95 | first page max | accepted p95 | wall s | unhandled | dup | peak RSS / cgroup MB | host load |
 |---|---|---|---|---|---|---|---|---|---|
@@ -12,7 +12,7 @@ Every 50 × 20 run on the final tuned code. The load runs in-network; memory is 
 | 1 | plain_2 | 147.4 | 193.9 | 45.7 | 113.6 | 0 | 0 | 402 / 224 | 5.65 5.48 5.80 |
 | 1 | plain_3 | 187.5 | 200.9 | 47.2 | 112.3 | 0 | 0 | 406 / 228 | 7.48 6.18 6.03 |
 | 1 | plain_4 (Chrome closed by the owner before this run; run 1 may have overlapped it) | **202.3** | 202.8 | 56.6 | 115.1 | 0 (1 degraded) | 0 | 401 / 222 | 5.03 5.54 5.78 |
-| 2 (`prev2/`, fix round 1, 2 children) | plain_1 | 172.8 | 218.2 | 65.1 | 113.8 | 0 | 0 | 361 / 206 | 6.86 6.06 5.74 |
+| 2 (`prev2/`, the ByteBudget fix, 2 children) | plain_1 | 172.8 | 218.2 | 65.1 | 113.8 | 0 | 0 | 361 / 206 | 6.86 6.06 5.74 |
 | 2 | plain_2 | 159.2 | 159.6 | 49.7 | 116.5 | 0 | 0 | 366 / 211 | 12.36 7.91 6.48 |
 | 2 | plain_3 | **253.0** | 255.3 | 120.7 | 113.4 | 0 | 0 | 369 / 214 | 7.31 7.55 6.52 |
 | 2 | chaos (`chaos.json`) | 137.8 | 139.1 | 53.3 | **125.9** | 0 | 0 | 375 / 218 | 5.49 6.77 6.35 |

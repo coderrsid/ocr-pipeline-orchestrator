@@ -31,7 +31,7 @@ services:
 
   api:
     <<: *app
-    # 1 uvicorn process (§17: a 2nd costs ~130 MB summed RSS with its page-count children); prometheus
+    # 1 uvicorn process (a 2nd costs ~130 MB summed RSS with its page-count children); prometheus
     # multiprocess dir kept so --workers can go back up, wiped on every container start
     command: sh -c 'rm -rf /prom/* && exec uvicorn app.api.main:app --host 0.0.0.0 --port 8000 --workers 1 --loop uvloop --no-access-log'
     environment:

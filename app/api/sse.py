@@ -1,4 +1,4 @@
-"""SSE stream (§13): replayable from the ev:{id} Redis stream; first chunk needs no Redis read."""
+"""SSE stream: replayable from the ev:{id} Redis stream; first chunk needs no Redis read."""
 import json
 import weakref
 

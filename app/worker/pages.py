@@ -1,4 +1,4 @@
-"""Claim-check page extraction (§6): one page out of the spooled file, inline on the event loop (~ms, no threads)."""
+"""Claim-check page extraction: one page out of the spooled file, inline on the event loop (~ms, no threads)."""
 import io
 import warnings
 import zlib
@@ -26,7 +26,7 @@ def check_image(im) -> None:
     w, h = im.size
     if w * h > Image.MAX_IMAGE_PIXELS or w * h * len(im.getbands()) > DECODE_BUDGET:
         raise Unreadable(f"image {w}x{h} {im.mode} over the pixel budget")
-_open: "OrderedDict[str, pikepdf.Pdf | Image.Image]" = OrderedDict()  # touched only from the event loop (§10.5)
+_open: "OrderedDict[str, pikepdf.Pdf | Image.Image]" = OrderedDict()  # touched only from the event loop
 _held: dict[str, int] = {}  # path -> bytes its handle has read so far (estimated by the pages extracted)
 
 

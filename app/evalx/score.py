@@ -1,4 +1,4 @@
-"""evaluate(pred, gt): CER/WER, IoU and tree edit distance, per page and for the document (spec §14).
+"""evaluate(pred, gt): CER/WER, IoU and tree edit distance, per page and for the document.
 
 Pages are aligned by their `page` field (position when absent or repeated); a page present on one side only
 costs its full size in TED and counts all its text/boxes as errors. Pure and deterministic.

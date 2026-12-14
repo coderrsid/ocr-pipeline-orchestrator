@@ -1,4 +1,4 @@
-"""Prometheus metrics (§16). API runs 2 uvicorn processes: set PROMETHEUS_MULTIPROC_DIR (cleared at container
+"""Prometheus metrics. API runs 2 uvicorn processes: set PROMETHEUS_MULTIPROC_DIR (cleared at container
 start) and render /metrics through render(); workers are one process each and serve start_http_server(9100)."""
 import asyncio
 import os

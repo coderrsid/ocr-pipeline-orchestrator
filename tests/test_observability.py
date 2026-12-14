@@ -1,4 +1,4 @@
-"""Task 13: metrics and trace propagation. Runs the API, the worker loops and the mock in one process."""
+"""Metrics and trace propagation. Runs the API, the worker loops and the mock in one process."""
 import asyncio
 import re
 import socket

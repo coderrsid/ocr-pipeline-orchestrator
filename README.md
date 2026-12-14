@@ -2,7 +2,7 @@
 
 This service ingests multi-page PDFs and TIFFs and runs every page through a mocked fast layout model and a mocked slow VLM. It stays inside each model's rate limit, streams results out of order over SSE, survives a worker SIGKILL without running any inference twice, and scores output against ground truth with `POST /evaluate` (CER, WER, IoU and TED).
 
-For the design, see [ARCHITECTURE.md](ARCHITECTURE.md). The full spec is `docs/superpowers/specs/2026-12-14-ocr-orchestrator-design.md`.
+For the design, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Run
 
@@ -111,11 +111,11 @@ Each row is a 50 jobs × 20 pages run. The plain runs are the current build, wit
   - 0 unhandled jobs and 0 duplicate inference, including through the SIGKILL;
   - TED under 100 ms at 50 nodes, with a worst shape of 32 ms;
   - TTFP under 200 ms by the brief's definition, ingestion to first SSE chunk (`job.accepted`): p95 45.7–120.7 ms across all 16 committed runs.
-- **Stricter view, disclosed: time to the first `page.layout`.** Its p95 was under 200 ms in **7 of 13** plain runs, never 3 in a row (147–253 ms), at a host load average of 4.5–12.4. The 3-child set gave 244.8 / 147.4 / 187.5 / 202.3 ms (plain_4 was an extra run after the owner closed Chrome, which run 1 may have overlapped). Earlier quiet-host tuning runs (Task 15, not committed) gave 141–174 ms.
+- **Stricter view, disclosed: time to the first `page.layout`.** Its p95 was under 200 ms in **7 of 13** plain runs, never 3 in a row (147–253 ms), at a host load average of 4.5–12.4. The 3-child set gave 244.8 / 147.4 / 187.5 / 202.3 ms (plain_4 was an extra run after the owner closed Chrome, which run 1 may have overlapped). Earlier quiet-host tuning runs (not committed) gave 141–174 ms.
 - **Our own internal recovery goal of a ≤ 125 s chaos wall, not a brief target, was not reached** (125.9 s and 128.2 s). The brief grades 0 unhandled jobs during 429 spikes, which both chaos runs met.
-- The first-layout and wall misses track host contention, because every stage inflates together. ARCHITECTURE.md §4 has the analysis.
+- The first-layout and wall misses track host contention, because every stage inflates together. ARCHITECTURE.md section 4 has the analysis.
 
-## Manual test: Redis restart mid-run (G4)
+## Manual test: Redis restart mid-run
 
 This test is not automated. Each run used:
 

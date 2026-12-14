@@ -9,7 +9,7 @@ from app.core.settings import settings
 
 
 async def make_job(r, jid, total, nbytes=1000):
-    """Mirror what ingestion writes (Task 4), plus the q:vlm group workers create."""
+    """Mirror what ingestion writes, plus the q:vlm group workers create."""
     await r.hset(keys.job(jid), mapping={
         "id": jid, "path": f"/data/{jid}.bin", "mime": "pdf", "status": "ACCEPTED", "created_ms": 0,
         "trace_id": "", "total_pages": total, "low_watermark": 0, "pages_final": 0, "pages_failed": 0,

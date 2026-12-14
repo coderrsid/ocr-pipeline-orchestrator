@@ -1,4 +1,4 @@
-"""POST /jobs ingestion (§8): admit, spool the upload to disk in bounded chunks, count pages, enqueue atomically."""
+"""POST /jobs ingestion: admit, spool the upload to disk in bounded chunks, count pages, enqueue atomically."""
 import asyncio
 import json
 import os

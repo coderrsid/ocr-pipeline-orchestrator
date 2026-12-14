@@ -1,4 +1,4 @@
-"""Document tree shared by predictions and ground truth (spec §14).
+"""Document tree shared by predictions and ground truth.
 
 Unknown fields (e.g. the mock's `id`, `template`) are ignored, so `/truth` output validates as is.
 Untrusted input goes through `parse_tree`, which enforces the size caps on the raw JSON with an iterative
