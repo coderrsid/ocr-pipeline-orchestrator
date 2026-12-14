@@ -3,13 +3,14 @@ Single process only: buckets and cache are in-process."""
 import asyncio, os, random, time
 from collections import OrderedDict, Counter
 from typing import Literal
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from app.mock.content import layout_for, vlm_for, truth_for
 
 app = FastAPI()
 FAST = os.environ.get("MOCK_FAST") == "1"
 CFG = {"layout": dict(rate=100, cap=100, lat=(0.005, 0.005) if FAST else (0.05, 0.05), fail=0.02, out=layout_for),
        "vlm": dict(rate=10, cap=10, lat=(0.02, 0.02) if FAST else (1.5, 3.0), fail=0.05, out=vlm_for)}
+DEFAULT_FAIL = {k: v["fail"] for k, v in CFG.items()}
 CACHE_MAX = 20000
 buckets = {k: [v["cap"], time.monotonic()] for k, v in CFG.items()}
 cache: "OrderedDict[str, asyncio.Future]" = OrderedDict()  # success-only once settled; in-flight futures included
@@ -107,6 +108,13 @@ async def set_chaos(ep: Literal["layout", "vlm"],
     return {"ok": True}
 
 
+@app.post("/failrate")
+async def set_failrate(ep: Literal["layout", "vlm"], p: float = Query(ge=0, le=1)):
+    """Test hook: the seeded random-failure probability for ep (default 0.02 / 0.05); /reset restores it."""
+    CFG[ep]["fail"] = p
+    return {"ok": True}
+
+
 @app.get("/stats")
 async def stats():
     return {"computed": dict(computed), "computed_total": sum(computed.values()),
@@ -117,6 +125,8 @@ async def stats():
 
 @app.post("/reset")
 async def reset():
+    for k, v in DEFAULT_FAIL.items():
+        CFG[k]["fail"] = v
     cache.clear(); computed.clear(); calls.clear(); starts.clear(); served429.clear(); chaos.clear()
     for k, v in CFG.items():
         buckets[k] = [v["cap"], time.monotonic()]

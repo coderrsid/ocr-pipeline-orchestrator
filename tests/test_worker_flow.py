@@ -36,6 +36,9 @@ async def stack(r, tmp_path, monkeypatch, counter):
     monkeypatch.setattr(sse, "blocking", r)
     app.state.r, app.state.scripts, app.state.counter = r, Scripts(r), counter
     await setup_groups(r)
+    async with httpx.AsyncClient(base_url=settings.mock_url) as m:  # no unplanned seeded 5xx: tests count attempts
+        for ep in ("layout", "vlm"):
+            (await m.post("/failrate", params={"ep": ep, "p": 0})).raise_for_status()
     loops, wr = await wmain.build(DB1)
     tasks = [asyncio.create_task(l.run()) for l in loops] + [asyncio.create_task(loop_mod.mover(loops[0].scripts))]
     sock = socket.socket(); sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]; sock.close()
@@ -52,6 +55,8 @@ async def stack(r, tmp_path, monkeypatch, counter):
         t.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
     await wr.aclose()
+    async with httpx.AsyncClient(base_url=settings.mock_url) as m:
+        await m.post("/reset")
 
 
 async def sse_post(stack, content):

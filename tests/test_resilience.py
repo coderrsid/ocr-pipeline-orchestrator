@@ -309,6 +309,8 @@ async def test_malformed_200_and_conn_reset_are_failures(stack, r, mock, monkeyp
     run_tasks = [t for t in asyncio.all_tasks() if t.get_coro().__qualname__ == "ConsumerLoop.run"]
     assert len(run_tasks) == 3 and not any(t.done() for t in run_tasks)  # loops survived
     await mock.post("/reset")
+    for ep in ("layout", "vlm"):  # /reset restored the real failure rates
+        await mock.post("/failrate", params={"ep": ep, "p": 0})
     evs = await sse_post(stack, pdf_bytes(1))  # and still work
     assert not by(evs, "page.final")[0][1]["fallback"]
 
@@ -369,3 +371,15 @@ async def test_slot_budget_bounds_pending_time(r, tmp_path, monkeypatch):
     parked = [PageMsg.loads(json.loads(m)["msg"]) for m in await r.zrange(keys.Q_DELAY, 0, -1)]
     assert finals >= 1 and len(parked) >= 1 and finals + len(parked) == n
     assert all(m.attempt == 0 for m in parked)  # parking spends no attempt
+
+
+async def test_failrate_hook_is_reset_by_reset():
+    """In-process (ASGI) check of the mock's test hook: real rates stay the default, /reset restores them."""
+    from app.mock import main as mm
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=mm.app), base_url="http://m") as c:
+        assert (mm.CFG["layout"]["fail"], mm.CFG["vlm"]["fail"]) == (0.02, 0.05)
+        assert (await c.post("/failrate", params={"ep": "vlm", "p": 0})).status_code == 200
+        assert mm.CFG["vlm"]["fail"] == 0
+        assert (await c.post("/failrate", params={"ep": "vlm", "p": 2})).status_code == 422
+        await c.post("/reset")
+        assert (mm.CFG["layout"]["fail"], mm.CFG["vlm"]["fail"]) == (0.02, 0.05)
