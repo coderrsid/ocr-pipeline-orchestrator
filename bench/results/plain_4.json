@@ -1,0 +1,95 @@
+{
+ "load_from": "in-network",
+ "jobs_submitted": 50,
+ "pages_total": 1000,
+ "wall_s": 115.1,
+ "pages_per_s": 8.69,
+ "vlm_rps_achieved": 8.68,
+ "ttfp_accepted_ms": {
+  "p50": 46.3,
+  "p95": 56.6,
+  "p99": 57.1,
+  "max": 57.1
+ },
+ "ttfp_first_page_ms": {
+  "p50": 188.6,
+  "p95": 202.3,
+  "p99": 202.8,
+  "max": 202.8
+ },
+ "page_latency_ms": {
+  "p50": 58352.1,
+  "p95": 108386.9,
+  "p99": 112485.3,
+  "max": 114990.0
+ },
+ "job_latency_s": {
+  "p50": 108.6,
+  "p95": 114.1,
+  "p99": 115.0,
+  "max": 115.0
+ },
+ "jobs": {
+  "completed": 49,
+  "degraded": 1,
+  "unhandled": 0
+ },
+ "retry_after_waits": 0,
+ "reattaches": 0,
+ "max_buffered": 18,
+ "served429": {
+  "vlm": 1
+ },
+ "fallbacks": 1,
+ "dup_keys": 0,
+ "max_computed_per_key": 1,
+ "model_calls": {
+  "total": 2079,
+  "computed": 1999
+ },
+ "errors": [],
+ "peak_mb": {
+  "api": {
+   "rss": 169,
+   "cgroup": 89,
+   "cgroup_peak_at_s": 35.8
+  },
+  "worker-1": {
+   "rss": 64,
+   "cgroup": 38,
+   "cgroup_peak_at_s": 107.0
+  },
+  "worker-2": {
+   "rss": 64,
+   "cgroup": 38,
+   "cgroup_peak_at_s": 101.7
+  },
+  "mock": {
+   "rss": 61,
+   "cgroup": 43,
+   "cgroup_peak_at_s": 104.5
+  },
+  "redis": {
+   "rss": 44,
+   "cgroup": 16,
+   "cgroup_peak_at_s": 49.2
+  }
+ },
+ "peak_total_mb": {
+  "rss": 401,
+  "cgroup": 222,
+  "cgroup_peak_at_s": 49.2
+ },
+ "sum_of_peaks_mb": {
+  "rss": 402,
+  "cgroup": 224
+ },
+ "memory_samples": 459,
+ "max_tick_span_ms": 242,
+ "memory_note": "all containers sampled together every 250 ms while the load ran. peak_total_mb = max over ticks of the simultaneous sum; sum_of_peaks_mb = sum of per-container peaks taken at different times (upper bound). rss = summed VmRSS (counts shared pages once per process), cgroup = memory.current (includes page cache)",
+ "host_load": [
+  5.03,
+  5.54,
+  5.78
+ ]
+}

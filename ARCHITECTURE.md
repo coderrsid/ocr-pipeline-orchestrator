@@ -38,15 +38,15 @@ client ─POST /jobs (streamed)─▶ api ─spool─▶ /data/{job}.bin   (no f
 | PDF handles | LRU bounded by count and bytes. | 8 handles / 32 MiB |
 | Redis | `maxmemory 128mb noeviction`, delete-on-ack, TTLs. | 128 MB |
 
-Peak memory, simultaneous whole-stack sum, from the `chaos_kill` 50 × 20 run:
+Peak memory, simultaneous whole-stack sum, from the `chaos_kill` 50 × 20 run (2 page-count children); the api row also gives the current 3-child build:
 
 | Container | RSS / cgroup MB | Note |
 |---|---|---|
-| api: 1 uvicorn + 2 page-count children | 133 / 77 | numpy/scipy imported lazily, on the first `/evaluate` |
+| api: 1 uvicorn + page-count children | 133 / 77 with 2; 170 / 89 with 3 | numpy/scipy imported lazily, on the first `/evaluate` |
 | worker × 2 | 65 / 40–41 each | |
 | mock | 61 / 44 | 20k-key LRU |
 | redis | 46 / 18 | |
-| **Total, 12 runs** | **361–375 / 206–220** | target < 500 |
+| **Total, 16 runs** | **361–406 / 206–228** (3 children: 397–406 / 218–228) | target < 500 |
 
 A 100 MB upload grows the api by 0.7 MB RSS / anon (`bigpdf.txt`).
 
@@ -71,7 +71,7 @@ Zhang-Shasha with path-strategy selection, a simplified APTED.
 | **Deviation:** page 1 gets one in-slot retry after a fast non-timeout failure | A seeded 5xx hit page 1 in 64% of runs (370–520 ms tail). | Breaks §11's "every retry via `q:delay`". |
 | **Deviation:** no-load RTT is the windowed p10; retries are not sampled | Retries joining finished computations returned in ms and pinned the VLM limit to its floor. Chaos wall 157 → 125 s. | A spike longer than the 10 s window becomes the baseline. |
 | **Deviation:** bucket recovery 3 s, not about 5 s | 5 s cost about 1 s per chaos run. | Risks a second 429. |
-| **Deviation:** 1 uvicorn process with 2 page-count children, not 2 processes | A second process cost ~130 MB for no gain (accepted p95 55–81 vs 67 ms). | Scale with API replicas. |
+| **Deviation:** 1 uvicorn process with 3 page-count children, not 2 processes | A second process cost ~130 MB for no gain (accepted p95 55–81 vs 67 ms). The counter is the largest queue on the first-page path, so a third child was added: +37 MB (api 133 → 170 MB), no clear latency change (set 1 vs 2–4). | Scale with API replicas. |
 | **Deviation:** 64 MiB byte budget; page 1 may pass an oversized hold only within a `max_slot_s` grace window | Bounds page bodies in flight without starving the oversized page. | The bound is twice the limit. |
 | **Deviation:** byte-bounded pikepdf LRU, httpx response cycle broken, `MALLOC_MMAP_THRESHOLD_` set | Bodies free on refcount and go back to the OS (bigpdf worker 375 → 195 MB). | Relies on glibc and httpx internals. |
 | `/evaluate` runs on request | Stateless; buffered bodies capped at 40 MB in total (503 over it). The first call imports numpy/scipy on the loop (0.2–0.9 s, once). | Stream per-page metrics when ground truth arrives with the job. |
@@ -83,18 +83,18 @@ Zhang-Shasha with path-strategy selection, a simplified APTED.
 
 **POC lessons:** `to_thread` for sub-ms work convoys on the GIL (7 vs 124 ms); a queue-only priority lane gave an 860 ms first page (173 ms with priority at every gate).
 
-**Measured against the targets** (shared macOS host, Colima, 8 vCPU, load average 5.5–12.4):
+**Measured against the targets** (shared macOS host, Colima, 8 vCPU, load average 4.5–12.4; 16 committed runs, `bench/results/README.md`):
 
 | Target | Result |
 |---|---|
-| Peak memory < 500 MB | **Met** in every run: 361–375 RSS / 206–220 cgroup |
+| Peak memory < 500 MB | **Met** in every run: 361–406 RSS / 206–228 cgroup |
 | 0 % unhandled under a 429 storm | **Met**: 0 unhandled, 0 duplicate keys, the kill recovers |
 | TED < 100 ms at 50 nodes | **Met**: 32 ms worst |
-| TTFP to first SSE chunk (`job.accepted`) | **Met**: p95 49.7–120.7 ms across all 12 committed runs |
-| TTFP to first `page.layout` (stricter) | **Missed**: p95 < 200 ms in only 5 of 9 plain runs, never 3 in a row (159–253 ms). Earlier quiet-host runs (Task 15) gave 141–174 ms. |
-| Chaos wall ≤ 125 s | **Missed**: 125.9 and 128.2 s. Task 15 estimated the floor at ~122 s. |
+| TTFP < 200 ms, ingestion to first SSE chunk (brief's definition; `job.accepted`) | **Met**: p95 45.7–120.7 ms in all 16 runs |
+| Disclosure, stricter view: first `page.layout` p95 | Not the brief's metric. < 200 ms in 7 of 13 plain runs, never 3 in a row (147–253 ms); 3-child set p95 245 / 147 / 188 / 202 ms, max 280 / 194 / 201 / 203 ms, at load 4.5–7.5. |
+| Chaos wall ≤ 125 s: our own internal recovery goal, not a brief target (the brief grades 0 unhandled jobs during 429 spikes, met above) | Not reached: 125.9 and 128.2 s. Task 15 estimated the floor at ~122 s. |
 
-The misses track host contention: under load the mock call rose 59 → 94 ms, read lag 2 → 35 ms, token wait 1 → 50 ms. Every stage inflates together; no single gate dominates.
+The first-layout and wall misses track host contention: under load the mock call rose 59 → 94 ms, read lag 2 → 35 ms, token wait 1 → 50 ms. Every stage inflates together; no single gate dominates.
 
 ## 5. Scale-out path
 
