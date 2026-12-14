@@ -54,6 +54,8 @@ class Settings:
     max_upload_bytes: int = 200 * 1024**2
     max_pages: int = 100
     sse_max_streams: int = 512  # concurrent SSE streams per API process (one blocking Redis socket each)
+    eval_budget: float = 2e8  # /evaluate: max estimated work (DP cells + text-Levenshtein steps) per request
+    eval_timeout_s: float = 30.0  # /evaluate pool call; on timeout the pool is killed and the client gets 503
     pagecount_max_waiters: int = 64  # per API process; the 2 s lock wait is the head-of-line bound
 
 

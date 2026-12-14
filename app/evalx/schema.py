@@ -6,12 +6,15 @@ walk before pydantic (or anything else) recurses into it.
 """
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+import math
+
+from pydantic import BaseModel, Field, field_validator
 
 MAX_PAGES = 200
 MAX_PAGE_NODES = 500  # a page and everything under it; a document's non-page child counts as a page
 MAX_DEPTH = 64  # levels, root = 1
 MAX_NODE_TEXT = 10_000
+MAX_COORD = 1e9
 MAX_TREE_TEXT = 1_000_000
 ROOT_TYPES = ("document", "page")
 
@@ -26,6 +29,13 @@ class Node(BaseModel):
     bbox: tuple[float, float, float, float] | None = None  # x, y, w, h
     page: int | None = None
     children: list[Node] = []
+
+    @field_validator("bbox")
+    @classmethod
+    def _sane_bbox(cls, b):
+        if b is not None and not (all(math.isfinite(v) and abs(v) <= MAX_COORD for v in b) and b[2] >= 0 and b[3] >= 0):
+            raise ValueError(f"bbox must be finite, |v| <= {MAX_COORD:g}, with w, h >= 0")
+        return b
 
     def size(self) -> int:
         n, stack = 0, [self]

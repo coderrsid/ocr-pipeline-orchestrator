@@ -1,19 +1,20 @@
 """POST /evaluate {predicted, ground_truth} (spec §14): small requests inline, large ones in a 1-worker pool."""
 import asyncio
-import json
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from pydantic import ValidationError
 
-from app.evalx import score, ted
-from app.evalx.schema import TreeTooLarge, parse_tree
+from app.core.settings import settings
+from app.evalx import score
 
 router = APIRouter()
 
+cfg = settings
 MAX_BODY = 20 * 1024 * 1024
+BIG_BODY = 1024 * 1024  # larger bodies are parsed in the pool, not on the event loop
 INLINE_COST = 2e5
 _pool: ProcessPoolExecutor | None = None
 _sem: asyncio.Semaphore | None = None
@@ -24,6 +25,17 @@ def get_pool():
     if _pool is None:  # lazy: a cold spawn costs hundreds of ms and most requests never need it
         _pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"))
     return _pool
+
+
+def shutdown_pool():
+    """Drop the pool without waiting and kill its worker(s): a stuck evaluation must not outlive its request."""
+    global _pool
+    pool, _pool = _pool, None
+    if pool is not None:
+        procs = list(getattr(pool, "_processes", {}).values())
+        pool.shutdown(wait=False, cancel_futures=True)
+        for p in procs:
+            p.kill()
 
 
 def get_sem():
@@ -37,6 +49,10 @@ def _err(status, detail, **extra):
     return JSONResponse({"detail": detail, **extra}, status_code=status)
 
 
+def _busy():
+    return JSONResponse({"detail": "evaluator busy"}, 503, headers={"Retry-After": "1"})
+
+
 async def _body(request: Request) -> bytes | None:
     if int(request.headers.get("content-length") or 0) > MAX_BODY:
         return None
@@ -48,37 +64,41 @@ async def _body(request: Request) -> bytes | None:
     return bytes(buf)
 
 
+def _reply(out: tuple):
+    tag = out[0]
+    if tag == "ok":
+        return out[1]
+    if tag == "expensive":
+        return _err(422, out[2], cost=out[1])
+    return _err(413 if tag == "toolarge" else 422, out[1])
+
+
+async def _in_pool(raw: bytes):
+    sem = get_sem()
+    try:
+        await asyncio.wait_for(sem.acquire(), 0.1)
+    except asyncio.TimeoutError:
+        return _busy()
+    try:
+        out = await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(get_pool(), score.run_bytes, raw), cfg.eval_timeout_s)
+    except (asyncio.TimeoutError, BrokenProcessPool):
+        shutdown_pool()  # a fresh pool on the next request
+        return _busy()
+    finally:
+        sem.release()
+    return _reply(out)
+
+
 @router.post("/evaluate")
 async def evaluate(request: Request):
-    raw = await _body(request)
+    try:
+        raw = await _body(request)
+    except ValueError:
+        return _err(400, "malformed Content-Length")
     if raw is None:
         return _err(413, f"body larger than {MAX_BODY} bytes")
-    try:
-        body = json.loads(raw)
-        if not isinstance(body, dict) or "predicted" not in body or "ground_truth" not in body:
-            raise ValueError("body must be an object with predicted and ground_truth")
-        pred, gt = parse_tree(body["predicted"]), parse_tree(body["ground_truth"])
-    except TreeTooLarge as e:
-        return _err(413, str(e))
-    except ValidationError as e:
-        return _err(422, [{"loc": x["loc"], "msg": x["msg"]} for x in e.errors()])
-    except ValueError as e:  # includes bad JSON
-        return _err(422, str(e))
-    try:
-        if score.estimate(pred, gt) < INLINE_COST:
-            return score.evaluate(pred, gt)
-        sem = get_sem()
-        try:
-            await asyncio.wait_for(sem.acquire(), 0.1)
-        except asyncio.TimeoutError:
-            return JSONResponse({"detail": "evaluator busy"}, 503, headers={"Retry-After": "1"})
-        try:  # raw dicts cross the process boundary; the worker re-parses them
-            out = await asyncio.get_running_loop().run_in_executor(
-                get_pool(), score.evaluate_raw, body["predicted"], body["ground_truth"])
-        finally:
-            sem.release()
-        if out[0] == "expensive":
-            return _err(422, out[2], cost=out[1])
-        return out[1]
-    except ted.TooExpensive as e:
-        return _err(422, str(e), cost=e.cost)
+    if len(raw) > BIG_BODY:
+        return await _in_pool(raw)
+    out = score.run_bytes(raw, INLINE_COST)
+    return await _in_pool(raw) if out[0] == "pool" else _reply(out)

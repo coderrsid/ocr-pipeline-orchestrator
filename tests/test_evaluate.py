@@ -141,3 +141,92 @@ def _nodes(d):
         out.append(n)
         st.extend(reversed(n["children"]))
     return out
+
+
+def big_page(chars, n=1):
+    return {"type": "page", "page": 1, "children": [
+        {"type": "paragraph", "text": ("ab cd " * 5000)[:chars], "children": []} for _ in range(n)]}
+
+
+@pytest.fixture
+def real_pool(monkeypatch):
+    monkeypatch.setattr(ev, "_sem", None)
+    yield
+    ev.shutdown_pool()
+
+
+async def test_estimate_counts_text_work_and_routes_to_pool(client, monkeypatch):
+    from app.evalx import score
+    from app.evalx.schema import parse_tree
+    p = big_page(10_000, 7)  # 70k chars
+    assert score.estimate(parse_tree(p), parse_tree(p)) > 2e6  # the old TED-only estimate was ~10
+    calls, pool = [], ThreadPoolExecutor(1)
+    monkeypatch.setattr(ev, "get_pool", lambda: calls.append(1) or pool)
+    assert (await post(client, p, p)).status_code == 200 and calls == [1]
+
+
+async def test_request_budget_422(client, monkeypatch):
+    p = big_page(10_000, 15)  # 150k chars: ~3.5e8 work units
+    r = await post(client, p, p)
+    assert r.status_code == 422 and r.json()["cost"] > 2e8
+    from app.evalx import score
+    from app.evalx.schema import parse_tree
+    with pytest.raises(Exception, match="work units"):  # evaluate() itself is bounded too (pool path)
+        score.evaluate(parse_tree(p), parse_tree(p))
+
+
+async def test_real_spawn_pool_roundtrip(client, monkeypatch, real_pool):
+    monkeypatch.setattr(ev, "INLINE_COST", 0)
+    gt, pr = doc(page(1, ("alpha beta", "gamma"))), doc(page(1, ("alpha beto", "gamma")))
+    pooled = (await post(client, pr, gt)).json()
+    monkeypatch.setattr(ev, "INLINE_COST", 2e5)
+    inline = (await post(client, pr, gt)).json()
+    pooled.pop("elapsed_ms"), inline.pop("elapsed_ms")
+    assert pooled == inline and pooled["cer"] > 0
+
+
+async def test_pool_timeout_kills_worker_and_503(client, monkeypatch, real_pool):
+    from dataclasses import replace
+    monkeypatch.setattr(ev, "INLINE_COST", 0)
+    monkeypatch.setattr(ev, "cfg", replace(ev.cfg, eval_timeout_s=0.05))  # a cold spawn alone takes longer
+    gt = doc(page(1))
+    r = await post(client, gt, gt)
+    assert r.status_code == 503 and r.headers["retry-after"] == "1" and ev._pool is None
+
+
+async def test_broken_pool_503_then_recovers(client, monkeypatch, real_pool):
+    import os, signal, time
+    monkeypatch.setattr(ev, "INLINE_COST", 0)
+    gt = doc(page(1))
+    assert (await post(client, gt, gt)).status_code == 200  # warm
+    for p in ev._pool._processes.values():
+        os.kill(p.pid, signal.SIGKILL)
+    time.sleep(0.2)
+    assert (await post(client, gt, gt)).status_code == 503
+    assert (await post(client, gt, gt)).status_code == 200
+
+
+async def test_big_body_parsed_in_pool(client, monkeypatch):
+    seen = []
+    pool = ThreadPoolExecutor(1)
+    monkeypatch.setattr(ev, "get_pool", lambda: seen.append(1) or pool)
+    monkeypatch.setattr(ev, "BIG_BODY", 50)
+    gt = doc(page(1))
+    assert (await post(client, gt, gt)).status_code == 200 and seen == [1]
+
+
+async def test_hostile_bodies(client):
+    assert (await client.post("/evaluate", content=b"[" * 200_000)).status_code == 422
+    assert (await client.post("/evaluate", content=b"{}", headers={"content-length": "abc"})).status_code == 400
+    nan = b'{"predicted":{"type":"page","bbox":[NaN,0,1,1]},"ground_truth":{"type":"page"}}'
+    assert (await client.post("/evaluate", content=nan)).status_code == 422
+    neg = {"type": "page", "bbox": [0, 0, -1, 1]}
+    assert (await post(client, neg, page(1))).status_code == 422
+
+
+def test_unnumbered_page_does_not_displace_numbered():
+    from app.evalx import score
+    from app.evalx.schema import parse_tree
+    d = parse_tree(doc({"type": "page", "children": []}, page(1), page(2)))
+    got = score.pages_of(d)
+    assert got[1].page == 1 and got[2].page == 2 and got[3].page is None

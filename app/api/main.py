@@ -32,6 +32,7 @@ async def lifespan(app):
     await app.state.counter.start()
     yield
     await app.state.counter.stop()
+    evaluate.shutdown_pool()
     await app.state.r.aclose()
     await sse.blocking.aclose()
 
