@@ -93,7 +93,7 @@ Every value falls inside the fixture's `expected_ranges`.
 
 ## Results (`bench/results/`)
 
-Each row is a 50 jobs × 20 pages run on the final code. Latencies are in ms. The host is a shared macOS machine running Colima on 8 vCPU. Per-run detail and the host load average are in [bench/results/README.md](bench/results/README.md).
+Each row is a 50 jobs × 20 pages run; chaos_kill is from set 2, before fix round 1, which changed only the hi-lane byte-budget gate. Latencies are in ms. The host is a shared macOS machine running Colima on 8 vCPU. Per-run detail and the host load average are in [bench/results/README.md](bench/results/README.md).
 
 | Run | First-page p95 | Accepted p95 | Wall (s) | Unhandled | Duplicate keys | Peak RSS / cgroup (MB) |
 |---|---|---|---|---|---|---|
@@ -109,8 +109,8 @@ Each row is a 50 jobs × 20 pages run on the final code. Latencies are in ms. Th
   - memory under 500 MB, by both RSS and cgroup;
   - 0 unhandled jobs and 0 duplicate inference, including through the SIGKILL;
   - TED under 100 ms at 50 nodes, with a worst shape of 32 ms.
-- Time to the first SSE chunk (`job.accepted`) was under 200 ms in every run: p95 55–81 ms in the committed set, and 50–121 ms across all 12 runs.
-- **Time to the first `page.layout` missed.** Its p95 was under 200 ms in only **5 of 9** plain runs, never 3 in a row, at a host load average of 5.5–12.4. A quiet host gave 141–174 ms.
+- Time to the first SSE chunk (`job.accepted`) was under 200 ms in every run: p95 49.7–120.7 ms across all 12 committed runs.
+- **Time to the first `page.layout` missed.** Its p95 was under 200 ms in only **5 of 9** plain runs, never 3 in a row, at a host load average of 5.5–12.4. Earlier quiet-host tuning runs (Task 15, not committed) gave 141–174 ms.
 - **The chaos run missed the ≤ 125 s wall** (125.9 s and 128.2 s).
 - The misses track host contention, because every stage inflates together. ARCHITECTURE.md §4 has the analysis.
 
@@ -134,6 +134,6 @@ sleep 12; docker compose restart redis
   - Nothing visible fell inside the ≤ 1 s AOF loss window. Any commit lost there would be redone the same way.
 - **Client side, the streams broke.**
   - Every open SSE stream dropped. The benchmark client reattached with `Last-Event-ID` (10 reattaches), but the api answered **HTTP 500** while Redis was restarting. The client gave up and counted the 10 jobs as unhandled after 10.9 s.
-  - A client that retries the reattach with a backoff gets the full replay, because event streams are durable.
+  - A client that retries the reattach with a backoff is expected to get the full replay, since `ev:{job}` is durable. This was not exercised.
   - **Known gap:** the api surfaces a Redis outage as 500 instead of 503 with `Retry-After`.
   - Recovery latency is bounded by the janitor's 30 s idle threshold.
