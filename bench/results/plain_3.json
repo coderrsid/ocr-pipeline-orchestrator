@@ -2,32 +2,32 @@
  "load_from": "in-network",
  "jobs_submitted": 50,
  "pages_total": 1000,
- "wall_s": 113.4,
- "pages_per_s": 8.82,
- "vlm_rps_achieved": 8.82,
+ "wall_s": 112.3,
+ "pages_per_s": 8.9,
+ "vlm_rps_achieved": 8.9,
  "ttfp_accepted_ms": {
-  "p50": 84.0,
-  "p95": 120.7,
-  "p99": 122.0,
-  "max": 122.0
+  "p50": 38.1,
+  "p95": 47.2,
+  "p99": 48.1,
+  "max": 48.1
  },
  "ttfp_first_page_ms": {
-  "p50": 247.7,
-  "p95": 253.0,
-  "p99": 255.3,
-  "max": 255.3
+  "p50": 145.9,
+  "p95": 187.5,
+  "p99": 200.9,
+  "max": 200.9
  },
  "page_latency_ms": {
-  "p50": 57908.5,
-  "p95": 107256.1,
-  "p99": 111810.1,
-  "max": 113226.1
+  "p50": 56172.4,
+  "p95": 106560.9,
+  "p99": 110961.4,
+  "max": 112295.5
  },
  "job_latency_s": {
-  "p50": 109.1,
-  "p95": 112.5,
-  "p99": 113.3,
-  "max": 113.3
+  "p50": 108.8,
+  "p95": 111.7,
+  "p99": 112.3,
+  "max": 112.3
  },
  "jobs": {
   "completed": 50,
@@ -36,60 +36,58 @@
  },
  "retry_after_waits": 0,
  "reattaches": 0,
- "max_buffered": 18,
- "served429": {
-  "vlm": 1
- },
+ "max_buffered": 19,
+ "served429": {},
  "fallbacks": 0,
  "dup_keys": 0,
  "max_computed_per_key": 1,
  "model_calls": {
-  "total": 2068,
+  "total": 2079,
   "computed": 2000
  },
  "errors": [],
  "peak_mb": {
   "api": {
-   "rss": 133,
-   "cgroup": 73,
-   "cgroup_peak_at_s": 69.8
+   "rss": 170,
+   "cgroup": 89,
+   "cgroup_peak_at_s": 70.2
   },
   "worker-1": {
-   "rss": 65,
+   "rss": 64,
    "cgroup": 38,
-   "cgroup_peak_at_s": 105.6
+   "cgroup_peak_at_s": 10.1
   },
   "worker-2": {
    "rss": 65,
-   "cgroup": 38,
-   "cgroup_peak_at_s": 65.5
+   "cgroup": 39,
+   "cgroup_peak_at_s": 2.8
   },
   "mock": {
    "rss": 60,
    "cgroup": 43,
-   "cgroup_peak_at_s": 4.1
+   "cgroup_peak_at_s": 113.1
   },
   "redis": {
-   "rss": 50,
-   "cgroup": 22,
-   "cgroup_peak_at_s": 66.0
+   "rss": 48,
+   "cgroup": 21,
+   "cgroup_peak_at_s": 102.8
   }
  },
  "peak_total_mb": {
-  "rss": 369,
-  "cgroup": 214,
-  "cgroup_peak_at_s": 66.0
+  "rss": 406,
+  "cgroup": 228,
+  "cgroup_peak_at_s": 102.8
  },
  "sum_of_peaks_mb": {
-  "rss": 372,
-  "cgroup": 215
+  "rss": 408,
+  "cgroup": 230
  },
- "memory_samples": 452,
- "max_tick_span_ms": 154,
+ "memory_samples": 448,
+ "max_tick_span_ms": 181,
  "memory_note": "all containers sampled together every 250 ms while the load ran. peak_total_mb = max over ticks of the simultaneous sum; sum_of_peaks_mb = sum of per-container peaks taken at different times (upper bound). rss = summed VmRSS (counts shared pages once per process), cgroup = memory.current (includes page cache)",
  "host_load": [
-  7.31,
-  7.55,
-  6.52
+  7.48,
+  6.18,
+  6.03
  ]
 }
