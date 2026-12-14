@@ -66,7 +66,9 @@ class ByteBudget:
     """Bytes of extracted page bodies one worker holds at once (§17), shared by its loops. A body's size is known
     only after extraction, so a page is let in while used < limit and charged with no await in between: the
     total stays under 2 x limit. A page bigger than the whole limit is held alone: it waits for an empty
-    budget (new pages wait behind it, so it can't starve) and is extracted again."""
+    budget (new pages wait behind it, so it can't starve) and is extracted again.
+    Priority (page 1, §9.2) skips both queues: it is admitted whenever its body fits under the hard cap of
+    2 x limit, even past an oversized hold; one that doesn't fit waits like an oversized page."""
 
     def __init__(self, limit: int):
         self.limit, self.used, self._big = limit, 0, 0
@@ -76,22 +78,29 @@ class ByteBudget:
         while not pred():
             await self._changed.wait()
 
-    async def take(self, produce) -> bytes:
+    async def take(self, produce, priority: bool = False) -> bytes:
         """produce() is synchronous (inline extraction, §6). Pair every take with release(len(body))."""
-        await self._until(lambda: self.used < self.limit and not self._big)
+        cap = 2 * self.limit
+        fits = (lambda n: self.used + n <= cap) if priority else (lambda n: n <= self.limit)
+        await self._until(lambda: self.used < cap if priority else self.used < self.limit and not self._big)
         body = produce()
-        while len(body) > self.limit and self.used:
+        while self.used and not fits(len(body)):
+            n = len(body)
             del body
-            self._big += 1
+            self._big += 1  # bulk pages wait behind this one, so the budget drains
             try:
-                await self._until(lambda: self.used == 0)
+                await self._until(lambda: self.used == 0 or fits(n))
             finally:
                 self._big -= 1
+                self._notify()  # bulk waiters re-check the lifted _big gate
             body = produce()
         self.used += len(body)
         return body
 
     def release(self, n: int):
         self.used -= n
+        self._notify()
+
+    def _notify(self):
         self._changed.set()  # wake every waiter to re-check; they wait on the fresh Event next time
         self._changed = asyncio.Event()

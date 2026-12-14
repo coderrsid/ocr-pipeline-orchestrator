@@ -1,0 +1,1 @@
+Discarded set: same final code, but DB 0 was flushed before EACH run (workers rebuilt their consumer groups after each flush); first-page p95 242.0 / 242.7 / 178.1 ms.

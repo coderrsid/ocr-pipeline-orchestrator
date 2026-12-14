@@ -113,3 +113,19 @@ async def test_byte_budget_bounds_bytes_and_holds_oversized_page_alone():
     b.release(150)
     await asyncio.sleep(0.01)
     assert late.done() and b.used == 1
+
+
+async def test_byte_budget_priority_skips_oversized_hold_under_hard_cap():
+    b = ByteBudget(100)
+    big = await b.take(lambda: b"x" * 150)  # oversized, held alone (budget was empty)
+    bulk = asyncio.create_task(b.take(lambda: b"x" * 10))
+    hi = asyncio.create_task(b.take(lambda: b"x" * 40, priority=True))
+    await asyncio.sleep(0.01)
+    assert hi.done() and b.used == 190  # page 1 admitted at once, still under 2 x limit
+    assert not bulk.done()  # bulk waits for used < limit
+    late_hi = asyncio.create_task(b.take(lambda: b"x" * 40, priority=True))
+    await asyncio.sleep(0.01)
+    assert not late_hi.done()  # 190 + 40 > 200: the hard cap holds for priority too
+    b.release(len(big))
+    await asyncio.sleep(0.01)
+    assert late_hi.done() and bulk.done() and b.used == 90

@@ -132,7 +132,8 @@ class ConsumerLoop:
             path = await self.r.hget(keys.job(msg.job), "path")
             try:
                 t0 = time.monotonic()
-                body = await self.budget.take(lambda: pages.extract(path, msg.page))  # ~ms, inline (§6)
+                # ~ms, inline (§6); page 1 skips the bulk queue at this gate too (§9.2)
+                body = await self.budget.take(lambda: pages.extract(path, msg.page), self.priority)
                 if timing is not None:
                     timing["extract_ms"] = round((time.monotonic() - t0) * 1000, 1)
             except pages.Unreadable as e:
@@ -145,6 +146,7 @@ class ConsumerLoop:
                         # page 1 carries the first-page latency (spec Q1): a fast failure gets one immediate
                         # retry in its slot (a new attempt, no wait) instead of backoff + a q:delay round trip
                         msg = replace(msg, attempt=msg.attempt + 1)
+                        log.bind(attempt=msg.attempt)
                         if timing is not None:
                             timing["retried_in_slot"] = True  # the timings below are the second attempt's
                         out = await self.call(msg, body, deadline, timing)

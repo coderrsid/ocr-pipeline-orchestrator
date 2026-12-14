@@ -245,6 +245,8 @@ def main():
                               "over ticks of the simultaneous sum; sum_of_peaks_mb = sum of per-container peaks "
                               "taken at different times (upper bound). rss = summed VmRSS (counts shared pages "
                               "once per process), cgroup = memory.current (includes page cache)")
+    if has_docker:  # host load average at the end of the run (1, 5, 15 min): context for latency variance
+        out["host_load"] = [round(x, 2) for x in os.getloadavg()]
     if killer:
         k = killer.info
         # times are from before the load started (in-network: +container start), so kill_at_s < wall_s is

@@ -286,3 +286,75 @@ async def test_client_outcomes():
 async def test_scripts_commit_rejects_nan(r):
     with pytest.raises(ValueError):
         await Scripts(r).commit(PageMsg("j", 1, 1, "layout", 0, ""), "q:layout", "0-1", {"x": math.nan})
+
+
+# ---- hi-lane in-slot retry (spec Q1) ----
+
+def counting(responses):
+    """MockTransport handler returning responses[i] for the i-th call; records each call's X-Attempt."""
+    seen = []
+
+    def handler(req):
+        seen.append(int(req.headers["x-attempt"]))
+        r = responses[len(seen) - 1]
+        if isinstance(r, Exception):
+            raise r
+        return httpx.Response(r, json={"boxes": []})
+    return handler, seen
+
+
+async def delayed(r):
+    return [PageMsg.loads(json.loads(m)["msg"]) for m in await r.zrange(keys.Q_DELAY, 0, -1)]
+
+
+async def test_hi_5xx_then_ok_commits_in_slot(r, tmp_path, hi_loop):
+    lp, _ = hi_loop
+    handler, seen = counting([500, 200])
+    lp.client = mock_client(handler)
+    msg, mid = await one_page(r, tmp_path)
+    await lp.handle(keys.Q_LAYOUT_HI, mid, msg.dumps())
+    assert seen == [0, 1]  # second attempt in the same slot, no wait
+    assert await r.hget(keys.page("j", 1), "state") == "LAYOUT_DONE"
+    assert await delayed(r) == [] and await pending(r) == 0
+
+
+async def test_hi_two_5xx_parks_with_attempts_counted(r, tmp_path, hi_loop):
+    lp, _ = hi_loop
+    handler, seen = counting([500, 500])
+    lp.client = mock_client(handler)
+    msg, mid = await one_page(r, tmp_path)
+    await lp.handle(keys.Q_LAYOUT_HI, mid, msg.dumps())
+    assert seen == [0, 1]
+    [parked] = await delayed(r)
+    assert parked.attempt == 2 and await r.hget(keys.page("j", 1), "attempts_layout") == "2"
+
+
+async def test_hi_timeout_parks_without_second_call(r, tmp_path, hi_loop):
+    lp, _ = hi_loop
+    handler, seen = counting([httpx.ReadTimeout("slow")])
+    lp.client = mock_client(handler)
+    msg, mid = await one_page(r, tmp_path)
+    await lp.handle(keys.Q_LAYOUT_HI, mid, msg.dumps())
+    assert seen == [0]  # a timeout already spent the budget: no in-slot retry
+    [parked] = await delayed(r)
+    assert parked.attempt == 1
+
+
+async def test_bulk_lane_never_retries_in_slot(r, tmp_path):
+    loops_, wr = await wmain.build(DB1)
+    lp = loops_[1]  # ordinary layout lane
+    handler, seen = counting([500, 200])
+    lp.client = mock_client(handler)
+    try:
+        await make_job(r, "j", 1)
+        (tmp_path / "j.bin").write_bytes(pdf_bytes(1))
+        await r.hset(keys.job("j"), "path", str(tmp_path / "j.bin"))
+        msg = PageMsg("j", 1, 1, "layout", 0, "")
+        mid = await deliver(r, keys.Q_LAYOUT, msg)
+        await lp.handle(keys.Q_LAYOUT, mid, msg.dumps())
+        assert seen == [0]
+        [parked] = await delayed(r)
+        assert parked.attempt == 1
+    finally:
+        await lp.client.aclose()
+        await wr.aclose()
