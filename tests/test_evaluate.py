@@ -266,3 +266,14 @@ def test_unnumbered_page_does_not_displace_numbered():
     d = parse_tree(doc({"type": "page", "children": []}, page(1), page(2)))
     got = score.pages_of(d)
     assert got[1].page == 1 and got[2].page == 2 and got[3].page is None
+
+
+async def test_global_buffer_bound_503_and_released(client, monkeypatch):
+    """Bodies buffered by all /evaluate requests together are bounded (no unbounded buffer)."""
+    small = doc(page(1))
+    monkeypatch.setattr(ev, "BUFFER_CAP", 10)
+    resp = await post(client, small, small)
+    assert resp.status_code == 503 and resp.headers["retry-after"] == "1"
+    assert ev._buffered == 0  # a refused request gives back what it had charged
+    monkeypatch.setattr(ev, "BUFFER_CAP", 2 * ev.MAX_BODY)
+    assert (await post(client, small, small)).status_code == 200 and ev._buffered == 0

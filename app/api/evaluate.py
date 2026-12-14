@@ -17,6 +17,8 @@ MAX_BODY = 20 * 1024 * 1024
 BIG_BODY = 1024 * 1024  # larger bodies are parsed in the pool, not on the event loop
 INLINE_COST = 2e5
 ACQUIRE_S = 0.1  # wait for the pool slot; busy -> 503
+BUFFER_CAP = 2 * MAX_BODY  # body bytes held by all /evaluate requests at once; over it -> 503 (no unbounded buffer)
+_buffered = 0
 _pool: ProcessPoolExecutor | None = None
 _sem: asyncio.Semaphore | None = None
 
@@ -58,11 +60,21 @@ def _busy():
     return JSONResponse({"detail": "evaluator busy"}, 503, headers={"Retry-After": "1"})
 
 
-async def _body(request: Request) -> bytes | None:
+class _Full(Exception):
+    pass
+
+
+async def _body(request: Request, held: list) -> bytes | None:
+    """Reads the body, charging every byte to the global BUFFER_CAP; held[0] is what this request owes back."""
+    global _buffered
     if int(request.headers.get("content-length") or 0) > MAX_BODY:
         return None
     buf = bytearray()
     async for chunk in request.stream():
+        if _buffered + len(chunk) > BUFFER_CAP:
+            raise _Full()
+        _buffered += len(chunk)
+        held[0] += len(chunk)
         buf += chunk
         if len(buf) > MAX_BODY:
             return None
@@ -103,10 +115,21 @@ async def _in_pool(raw: bytes):
 
 @router.post("/evaluate")
 async def evaluate(request: Request):
+    global _buffered
+    held = [0]
     try:
-        raw = await _body(request)
+        return await _evaluate(request, held)
+    finally:
+        _buffered -= held[0]  # released only when the request is done with the body
+
+
+async def _evaluate(request: Request, held: list):
+    try:
+        raw = await _body(request, held)
     except ValueError:
         return _err(400, "malformed Content-Length")
+    except _Full:
+        return _busy()
     if raw is None:
         return _err(413, f"body larger than {MAX_BODY} bytes")
     if len(raw) > BIG_BODY:
